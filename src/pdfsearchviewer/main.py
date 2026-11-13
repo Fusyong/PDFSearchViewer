@@ -20,7 +20,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("PDFSearchViewer")
     win = MainWindow()
-    win.show()
+    win.showMaximized()
     return app.exec()
 
 

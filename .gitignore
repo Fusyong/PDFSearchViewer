@@ -10,3 +10,4 @@ build/
 !tests/fixtures/*.pdf
 .DS_Store
 Thumbs.db
+*.png

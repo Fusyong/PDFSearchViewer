@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QTabWidget,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -231,12 +230,21 @@ class MainWindow(QMainWindow):
         splitter.setSizes([320, 800, 200])
 
         root.addWidget(splitter)
+        # The main toolbar used to sit between the menu and these panels.
+        # Drop only the top margin so that band is given to the panels.
+        for lay in (
+            root,
+            left_l,
+            center_l,
+            self.search_panel.layout(),
+            self.stats_panel.layout(),
+        ):
+            margin = lay.contentsMargins()
+            lay.setContentsMargins(margin.left(), 0, margin.right(), margin.bottom())
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("打开 PDF 开始检查")
 
     def _build_menu(self) -> None:
-        tb = QToolBar("主工具")
-        self.addToolBar(tb)
         open_act = QAction("打开 PDF", self)
         open_act.triggered.connect(self.open_pdf)
         batch_act = QAction("批处理搜索…", self)
@@ -247,10 +255,6 @@ class MainWindow(QMainWindow):
         export_json.triggered.connect(self.export_json)
         save_sess = QAction("保存会话", self)
         save_sess.triggered.connect(self.save_session)
-        tb.addAction(open_act)
-        tb.addAction(save_sess)
-        tb.addAction(export_csv)
-        tb.addAction(export_json)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(open_act)

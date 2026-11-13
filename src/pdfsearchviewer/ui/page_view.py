@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QTimer
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -184,6 +184,12 @@ class PageView(QWidget):
         self._custom_zoom = 1.25
         self._continuous = True
         self._focus: BBox | None = None
+        # Fit zoom uses the scroll viewport, which updates after the page
+        # view itself is resized. Defer that render until the viewport is real.
+        self._render_queued = False
+        self._fit_dirty = False
+        self._fit_retries = 0
+        self._scroll_after_render = False
 
         root = QVBoxLayout(self)
         bar = QHBoxLayout()
@@ -224,7 +230,7 @@ class PageView(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
-        self.scroll.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.canvas = _PageCanvas()
         self.canvas.clicked_pdf.connect(self._on_click)
         self.canvas.region_dragged.connect(self._on_region)
@@ -237,10 +243,14 @@ class PageView(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def eventFilter(self, watched, event):  # noqa: N802
-        """Allow region drag to start on empty viewport margins (outside page)."""
-        if watched is self.scroll.viewport() and self.canvas.pick_mode == PickMode.REGION:
-            if (
-                event.type() == QEvent.Type.MouseButtonPress
+        """Refit after the viewport gets its real size, and start region drags in the margin."""
+        if watched is self.scroll.viewport():
+            if event.type() == QEvent.Type.Resize:
+                # Parent resizeEvent still sees the previous viewport size.
+                self._schedule_fit_render()
+            elif (
+                self.canvas.pick_mode == PickMode.REGION
+                and event.type() == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton
             ):
                 local = self.canvas.mapFrom(
@@ -286,7 +296,7 @@ class PageView(QWidget):
 
     def set_hits(self, hits: list[Hit]) -> None:
         self._hits = hits
-        self._render()
+        self._request_render()
 
     def goto_page(self, pdf_page: int, focus_bbox: BBox | None = None) -> None:
         if not self._session:
@@ -294,13 +304,12 @@ class PageView(QWidget):
         pdf_page = max(0, min(self._session.page_count - 1, pdf_page))
         self._page = pdf_page
         self._focus = focus_bbox
+        self._scroll_after_render = focus_bbox is not None
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(to_display_page(pdf_page, self._offset))
         self.page_spin.blockSignals(False)
-        self._render()
+        self._request_render()
         self.page_changed.emit(pdf_page)
-        if focus_bbox:
-            self._scroll_to(focus_bbox)
 
     def goto_hit(self, hit: Hit) -> None:
         self.goto_page(hit.page, focus_bbox=hit.bbox)
@@ -318,7 +327,7 @@ class PageView(QWidget):
 
     def _on_zoom_combo(self, *_args) -> None:
         self._zoom_mode = ZoomMode(self.zoom_combo.currentData())
-        self._render()
+        self._request_render()
 
     def _set_zoom(self, mode: ZoomMode, custom: float | None = None) -> None:
         if custom is not None:
@@ -329,7 +338,7 @@ class PageView(QWidget):
             self.zoom_combo.blockSignals(True)
             self.zoom_combo.setCurrentIndex(idx)
             self.zoom_combo.blockSignals(False)
-        self._render()
+        self._request_render()
 
     def _zoom_in(self) -> None:
         self._custom_zoom = min(8.0, self._effective_zoom() * 1.25)
@@ -353,9 +362,63 @@ class PageView(QWidget):
         self._continuous = not self._continuous
         self._update_status()
 
-    def _viewport_size(self) -> tuple[int, int]:
-        s = self.scroll.viewport().size()
-        return max(100, s.width() - 16), max(100, s.height() - 16)
+    def _needs_fit(self) -> bool:
+        return self._zoom_mode in (
+            ZoomMode.FIT_PAGE,
+            ZoomMode.FIT_WIDTH,
+            ZoomMode.FIT_CONTENT,
+        )
+
+    def _viewport_pixels(self) -> tuple[int, int] | None:
+        """Area used for fit zoom, or None until the view is on screen and laid out.
+
+        The page tab keeps Qt's default size until it is shown, so the first
+        render must not use that placeholder. ``maximumViewportSize`` is the
+        viewport with scroll bars hidden, which lets the page fill the pane.
+        """
+        if not self.isVisible():
+            return None
+        area = self.scroll.maximumViewportSize()
+        w, h = area.width(), area.height()
+        if w < 32 or h < 32:
+            vp = self.scroll.viewport().size()
+            w, h = vp.width(), vp.height()
+        if w < 32 or h < 32:
+            return None
+        return max(1, w - 2), max(1, h - 2)
+
+    def _schedule_fit_render(self) -> None:
+        if not self._session or not self._needs_fit():
+            return
+        self._fit_dirty = True
+        self._fit_retries = 0
+        if self._render_queued:
+            return
+        self._render_queued = True
+        QTimer.singleShot(0, self, self._flush_fit_render)
+
+    def _flush_fit_render(self) -> None:
+        self._render_queued = False
+        if not self._fit_dirty or not self._session or not self._needs_fit():
+            return
+        if self._viewport_pixels() is None:
+            # Still hidden, or the scroll area has not been laid out yet.
+            if self.isVisible() and self._fit_retries < 8:
+                self._fit_retries += 1
+                self._render_queued = True
+                QTimer.singleShot(0, self, self._flush_fit_render)
+            return
+        self._fit_dirty = False
+        self._fit_retries = 0
+        self._render()
+
+    def _request_render(self) -> None:
+        if not self._session:
+            return
+        if self._needs_fit() and self._viewport_pixels() is None:
+            self._schedule_fit_render()
+            return
+        self._render()
 
     def _content_bbox(self, page: int) -> BBox | None:
         if self._index:
@@ -375,13 +438,16 @@ class PageView(QWidget):
     def _effective_zoom(self) -> float:
         if not self._session:
             return 1.0
-        rect = self._session.page_rect(self._page)
-        vw, vh = self._viewport_size()
         m = self._zoom_mode
         if m == ZoomMode.ACTUAL:
             return 1.0
         if m == ZoomMode.CUSTOM:
             return self._custom_zoom
+        rect = self._session.page_rect(self._page)
+        vp = self._viewport_pixels()
+        if vp is None:
+            return self._custom_zoom
+        vw, vh = vp
         if m == ZoomMode.FIT_WIDTH:
             return vw / max(1.0, rect.width)
         if m == ZoomMode.FIT_PAGE:
@@ -411,6 +477,9 @@ class PageView(QWidget):
             page_bounds=(float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)),
         )
         self._update_status()
+        if self._scroll_after_render and self._focus:
+            self._scroll_after_render = False
+            self._scroll_to(self._focus)
 
     def _scroll_to(self, bbox: BBox) -> None:
         z = self._effective_zoom()
@@ -488,7 +557,11 @@ class PageView(QWidget):
             return
         super().wheelEvent(event)
 
-    def resizeEvent(self, event) -> None:
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._schedule_fit_render()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        if self._zoom_mode in (ZoomMode.FIT_WIDTH, ZoomMode.FIT_PAGE, ZoomMode.FIT_CONTENT):
-            self._render()
+        # Viewport size is still stale here; the scroll area updates it afterwards.
+        self._schedule_fit_render()
