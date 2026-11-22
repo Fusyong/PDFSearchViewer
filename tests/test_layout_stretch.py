@@ -46,9 +46,28 @@ def test_main_window_center_gets_extra_width(qapp, tmp_path):
         assert center.width() > left.width()
         assert center.height() > 400
         assert window.stats_panel.height() > 400
-        # Sessions fill leftover space (≥ ~5 lines); search stays at content height.
+        # Sessions keep at least ~5 lines, and stay about two thirds of the
+        # leftover they used to fill. Search stays at content height.
         assert window.session_list.minimumHeight() >= 5 * window.session_list.fontMetrics().height()
-        assert window.session_list.height() >= window.session_list.minimumHeight()
+        assert window.session_list.height() >= window._session_min_h
+        layout = window._left_pane.layout()
+        margins = layout.contentsMargins()
+        spacing = max(0, layout.spacing())
+        fixed = (
+            window._search_scroll.sizeHint().height()
+            + window._session_label.sizeHint().height()
+            + window._session_refresh.sizeHint().height()
+            + margins.top()
+            + margins.bottom()
+            + spacing * 4
+        )
+        full = (
+            window._left_pane.height()
+            - fixed
+            - window.file_list.minimumSizeHint().height()
+        )
+        expected = max(window._session_min_h, int(round(full * 2 / 3)))
+        assert abs(window.session_list.height() - expected) <= 2
         search_h = window.search_panel.sizeHint().height()
         assert window._search_scroll.height() >= search_h
         assert not window._search_scroll.verticalScrollBar().isVisible()

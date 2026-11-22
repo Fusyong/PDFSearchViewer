@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdfsearchviewer"
-version = "0.1.0"
-description = "PDF text search with style filters and hit comparison grid for prepress checks"
+version = "0.2.0"
+description = "A PDF text search and classification inspection tool designed for specialized checking scenarios in book editing and proofreading."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

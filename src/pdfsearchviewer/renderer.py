@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from typing import Sequence
 
 import pymupdf
-from PySide6.QtGui import QImage, QPainter, QColor, QPen
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 
+from .binder import LogicalPage
 from .models import AlignMode, BBox, CameraSettings, Hit, ViewMode
 
 
@@ -134,18 +138,99 @@ def render_hit_image(
     return img
 
 
-class PdfRenderSession:
-    """Keep a document open for repeated hit renders."""
+def render_blank_page(width: float, height: float, zoom: float) -> QImage:
+    """White placeholder. A light border and label keep it distinct from a missing page."""
+    w = max(1, int(round(width * zoom)))
+    h = max(1, int(round(height * zoom)))
+    image = QImage(w, h, QImage.Format.Format_RGB888)
+    image.fill(QColor(255, 255, 255))
+    painter = QPainter(image)
+    try:
+        painter.setPen(QPen(QColor(190, 190, 190), 1))
+        painter.drawRect(0, 0, w - 1, h - 1)
+        painter.setPen(QColor(150, 150, 150))
+        font = painter.font()
+        font.setPixelSize(max(12, min(w, h) // 14))
+        painter.setFont(font)
+        painter.drawText(QRect(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, "空白页")
+    finally:
+        painter.end()
+    return image
 
-    def __init__(self, path: str | Path):
-        self.path = str(path)
-        self.doc = pymupdf.open(self.path)
+
+def _source_names(pages: Sequence[LogicalPage]) -> dict[str, str]:
+    """File name for each path. Same file names in different folders keep the parent."""
+    paths = [page.path for page in pages if page.path]
+    unique = list(dict.fromkeys(paths))
+    names = [Path(path).name for path in unique]
+    if len(names) != len(set(names)):
+        return {path: f"{Path(path).parent.name}/{Path(path).name}" for path in unique}
+    return {path: Path(path).name for path in unique}
+
+
+class PdfRenderSession:
+    """Keep the PDFs of the current file list open for repeated renders.
+
+    ``pages`` is the logical page order (files and blank placeholders). Without
+    it, ``path`` is a single PDF, as before.
+    """
+
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        pages: Sequence[LogicalPage] | None = None,
+    ):
+        self._docs: dict[str, pymupdf.Document] = {}
+        if pages is None:
+            if path is None:
+                raise ValueError("需要 path 或 pages")
+            self.path = str(path)
+            doc = pymupdf.open(self.path)
+            self._docs[self.path] = doc
+            self.doc = doc
+            self._pages = [
+                LogicalPage(
+                    width=float(doc[i].rect.width),
+                    height=float(doc[i].rect.height),
+                    path=self.path,
+                    local_page=i,
+                )
+                for i in range(doc.page_count)
+            ]
+        else:
+            self._pages = list(pages)
+            self.path = next((page.path for page in self._pages if page.path), "")
+            self.doc = self._document(self.path) if self.path else None
+        names = _source_names(self._pages)
+        paths = {page.path for page in self._pages if page.path}
+        self._show_source = any(page.path is None for page in self._pages) or len(paths) > 1
+        self._names = names
 
     def close(self) -> None:
-        self.doc.close()
+        for doc in self._docs.values():
+            doc.close()
+        self._docs.clear()
+        self.doc = None
+
+    def _document(self, path: str) -> pymupdf.Document:
+        doc = self._docs.get(path)
+        if doc is None:
+            doc = pymupdf.open(path)
+            self._docs[path] = doc
+        return doc
+
+    def _slot(self, page_no: int) -> LogicalPage:
+        return self._pages[page_no]
 
     def render(self, hit: Hit, camera: CameraSettings, highlight: bool = True) -> QImage:
-        return render_hit_image(self.doc, hit, camera, highlight=highlight)
+        slot = self._slot(hit.page)
+        if slot.path is None:
+            return render_blank_page(slot.width, slot.height, camera.zoom)
+        local = replace(hit, page=slot.local_page)
+        return render_hit_image(
+            self._document(slot.path), local, camera, highlight=highlight
+        )
 
     def render_page(
         self,
@@ -153,15 +238,36 @@ class PdfRenderSession:
         zoom: float,
         clip: pymupdf.Rect | None = None,
     ) -> QImage:
-        page = self.doc[page_no]
+        slot = self._slot(page_no)
+        if slot.path is None:
+            rect = pymupdf.Rect(0, 0, slot.width, slot.height)
+            if clip is not None:
+                rect = rect & clip
+            if rect.is_empty:
+                rect = pymupdf.Rect(0, 0, slot.width, slot.height)
+            return render_blank_page(rect.width, rect.height, zoom)
+        page = self._document(slot.path)[slot.local_page]
         mat = pymupdf.Matrix(zoom, zoom)
         pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
         fmt = QImage.Format.Format_RGB888
         return QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
 
     def page_rect(self, page_no: int) -> pymupdf.Rect:
-        return self.doc[page_no].rect
+        slot = self._slot(page_no)
+        if slot.path is None:
+            return pymupdf.Rect(0, 0, slot.width, slot.height)
+        return self._document(slot.path)[slot.local_page].rect
+
+    def page_label(self, page_no: int) -> str:
+        """Short source note for a multi-file list or a blank page. Empty for one PDF."""
+        if not self._show_source:
+            return ""
+        slot = self._slot(page_no)
+        if slot.path is None:
+            return "空白页"
+        name = self._names.get(slot.path, Path(slot.path).name)
+        return f"{name} · 第 {slot.local_page + 1} 页"
 
     @property
     def page_count(self) -> int:
-        return self.doc.page_count
+        return len(self._pages)

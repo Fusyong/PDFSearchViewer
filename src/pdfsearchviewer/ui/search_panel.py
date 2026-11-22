@@ -440,6 +440,15 @@ class SearchPanel(QWidget):
         if apply:
             self.filters_changed.emit()
 
+    def apply_text_pick(self, text: str) -> None:
+        """Put picked page text into the search box and search it literally."""
+        self.is_regex.blockSignals(True)
+        self.is_regex.setChecked(False)
+        self.is_regex.blockSignals(False)
+        updated = self._recent.remember(text)
+        patterns = updated if updated is not None else self._recent.patterns
+        self._show_history(patterns, text=text)
+
     def _read_side_region(self, side: str) -> BBox | None:
         prefix = "region_left_" if side == "left" else "region_right_"
         x0 = getattr(self, prefix + "x0").value()

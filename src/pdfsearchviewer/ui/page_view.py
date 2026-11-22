@@ -69,11 +69,62 @@ class PageLayout(str, Enum):
 class PickMode(str, Enum):
     NONE = "none"
     STYLE = "style"
+    TEXT = "text"
     REGION = "region"
+
+
+def char_at_point(
+    chars: list[CharInfo], x: float, y: float, *, snap: bool = True
+) -> CharInfo | None:
+    """Smallest glyph containing (x, y), or the nearest glyph within one line."""
+    best: CharInfo | None = None
+    best_area = float("inf")
+    nearest: CharInfo | None = None
+    nearest_d = float("inf")
+    for ch in chars:
+        x0, y0, x1, y1 = ch.bbox
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            area = (x1 - x0) * (y1 - y0)
+            if area < best_area:
+                best, best_area = ch, area
+            continue
+        if not snap or best is not None:
+            continue
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        d2 = (cx - x) ** 2 + (cy - y) ** 2
+        reach = min(24.0, 1.5 * max(x1 - x0, y1 - y0, 8.0))
+        if d2 <= reach * reach and d2 < nearest_d:
+            nearest, nearest_d = ch, d2
+    return best if best is not None else nearest
+
+
+def selection_chars(
+    chars: list[CharInfo], x0: float, y0: float, x1: float, y1: float
+) -> list[CharInfo]:
+    """Click (same point / same glyph) takes that style run; a drag takes the range.
+
+    The range is in reading order (``char_index``), including both ends.
+    """
+    start = char_at_point(chars, x0, y0)
+    if start is None:
+        return []
+    end = char_at_point(chars, x1, y1)
+    if end is None or end.char_index == start.char_index:
+        return [
+            c
+            for c in chars
+            if c.block == start.block and c.line == start.line and c.span == start.span
+        ]
+    lo = min(start.char_index, end.char_index)
+    hi = max(start.char_index, end.char_index)
+    return [c for c in chars if lo <= c.char_index <= hi]
 
 
 class _PageCanvas(QLabel):
     clicked_pdf = Signal(int, float, float)  # pdf_page, x, y
+    # page, x0, y0, x1, y1, finished
+    text_gesture = Signal(int, float, float, float, float, bool)
     # Finished create / resize / move (commit to filter).
     region_committed = Signal(object)
     # Live drag of an existing region (spins follow; filter waits for commit).
@@ -97,14 +148,23 @@ class _PageCanvas(QLabel):
         self._a: QPoint | None = None
         self._b: QPoint | None = None
         self._highlights: list[BBox] = []
+        self._text_selection: list[BBox] = []
         self._base: QImage | None = None
 
     def clear_page(self) -> None:
         self.pdf_page = None
         self._base = None
         self._highlights = []
+        self._text_selection = []
         self.clear()
         self.adjustSize()
+
+    def set_text_selection(self, boxes: list[BBox]) -> None:
+        """Glyph boxes for the in-progress text pick. Empty clears the overlay."""
+        if list(boxes) == self._text_selection:
+            return
+        self._text_selection = list(boxes)
+        self._paint()
 
     def set_blank_placeholder(self, width: int, height: int) -> None:
         """Grey stand-in for an empty side of a book/facing spread."""
@@ -159,6 +219,15 @@ class _PageCanvas(QLabel):
             w, h = (bb[2] - bb[0]) * z, (bb[3] - bb[1]) * z
             p.fillRect(int(x0), int(y0), max(1, int(w)), max(1, int(h)), QColor(255, 200, 0, 70))
             p.drawRect(int(x0), int(y0), max(1, int(w)), max(1, int(h)))
+        if self._text_selection:
+            p.setPen(QPen(QColor(0, 130, 70), 1))
+            for bb in self._text_selection:
+                x0, y0 = (bb[0] - ox) * z, (bb[1] - oy) * z
+                w, h = (bb[2] - bb[0]) * z, (bb[3] - bb[1]) * z
+                p.fillRect(
+                    int(x0), int(y0), max(1, int(w)), max(1, int(h)), QColor(0, 170, 90, 90)
+                )
+                p.drawRect(int(x0), int(y0), max(1, int(w)), max(1, int(h)))
         preview = self._preview_region()
         if preview is not None:
             self._draw_filter_region(p, preview)
@@ -272,7 +341,7 @@ class _PageCanvas(QLabel):
         self._paint()
 
     def _hover_handle(self, pos: QPoint) -> RegionHandle | None:
-        if self._filter_region is None or self.pick_mode == PickMode.STYLE:
+        if self._filter_region is None or self.pick_mode in (PickMode.STYLE, PickMode.TEXT):
             return None
         return hit_test_handle(
             self._filter_region,
@@ -285,6 +354,8 @@ class _PageCanvas(QLabel):
     def _update_cursor(self, pos: QPoint) -> None:
         if self._drag_kind == "edit" and self._edit_handle is not None:
             name = cursor_for_handle(self._edit_handle)
+        elif self._drag_kind == "text" or self.pick_mode == PickMode.TEXT:
+            name = "IBeamCursor"
         elif self._drag_kind == "create":
             name = "CrossCursor"
         elif self.pick_mode == PickMode.REGION:
@@ -303,6 +374,15 @@ class _PageCanvas(QLabel):
             if self.pdf_page is not None:
                 self.clicked_pdf.emit(self.pdf_page, *self._to_pdf(pt))
             return super().mousePressEvent(event)
+        if self.pick_mode == PickMode.TEXT:
+            if self.pdf_page is not None:
+                self._cancel_drag(release=True)
+                self._drag_kind = "text"
+                self._a = self._b = pt
+                x, y = self._to_pdf(pt)
+                self.text_gesture.emit(self.pdf_page, x, y, x, y, False)
+                self.grabMouse()
+            return
         handle = self._hover_handle(pt)
         if handle is not None and self._filter_region is not None:
             self._begin_region_edit(pt, handle)
@@ -314,6 +394,13 @@ class _PageCanvas(QLabel):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         pt = event.position().toPoint()
+        if self._drag_kind == "text" and self._a is not None and self.pdf_page is not None:
+            self._b = pt
+            x0, y0 = self._to_pdf(self._a)
+            x1, y1 = self._to_pdf(pt)
+            self.text_gesture.emit(self.pdf_page, x0, y0, x1, y1, False)
+            self._update_cursor(pt)
+            return
         if self._drag_kind == "create":
             self._b = pt
             preview = self._preview_region()
@@ -345,6 +432,18 @@ class _PageCanvas(QLabel):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._drag_kind == "text":
+                anchor = self._a
+                end = event.position().toPoint()
+                page = self.pdf_page
+                if QWidget.mouseGrabber() is self:
+                    self.releaseMouse()
+                self._cancel_drag(release=False)
+                if page is not None and anchor is not None:
+                    x0, y0 = self._to_pdf(anchor)
+                    x1, y1 = self._to_pdf(end)
+                    self.text_gesture.emit(page, x0, y0, x1, y1, True)
+                return
             if self._drag_kind == "create":
                 self._finish_create(event.position().toPoint())
             elif self._drag_kind == "edit":
@@ -354,6 +453,7 @@ class _PageCanvas(QLabel):
 
 class PageView(QWidget):
     style_picked = Signal(str, float, int)
+    text_picked = Signal(str)
     # Committed / live region: (bbox, side "left"|"right"|"both", layout value)
     region_picked = Signal(object, str, str)
     region_adjusted = Signal(object, str, str)
@@ -373,6 +473,7 @@ class PageView(QWidget):
         self._continuous = True
         self._focus: BBox | None = None
         self._focus_page: int | None = None
+        self._chars_by_page: dict[int, list[CharInfo]] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -415,8 +516,18 @@ class PageView(QWidget):
         self.btn_style = QToolButton()
         self.btn_style.setText("拾取属性")
         self.btn_style.setCheckable(True)
-        self.btn_style.toggled.connect(self._toggle_style)
+        self.btn_style.toggled.connect(lambda on: self._toggle_pick(PickMode.STYLE, on))
         bar.addWidget(self.btn_style)
+
+        self.btn_text = QToolButton()
+        self.btn_text.setText("拾取文本")
+        self.btn_text.setCheckable(True)
+        self.btn_text.setToolTip(
+            "单击拾取光标下同一段样式相同的文字；拖动则从起点字到终点字，"
+            "按阅读顺序拾取。结果写入搜索框，并关闭正则、按字面文本搜索。"
+        )
+        self.btn_text.toggled.connect(lambda on: self._toggle_pick(PickMode.TEXT, on))
+        bar.addWidget(self.btn_text)
 
         self.btn_region = QToolButton()
         self.btn_region.setText("框选坐标")
@@ -425,7 +536,7 @@ class PageView(QWidget):
             "拖出矩形作为坐标过滤。单页：对全部页有效；书籍/对页：只写入本侧，"
             "对侧需另行框选。完成后可拖动手柄调整，并与左侧「坐标过滤」联动。"
         )
-        self.btn_region.toggled.connect(self._toggle_region)
+        self.btn_region.toggled.connect(lambda on: self._toggle_pick(PickMode.REGION, on))
         bar.addWidget(self.btn_region)
 
         self.status = QLabel("")
@@ -447,6 +558,8 @@ class PageView(QWidget):
         self.canvas = self.canvas_right
         self.canvas_left.clicked_pdf.connect(self._on_click)
         self.canvas_right.clicked_pdf.connect(self._on_click)
+        self.canvas_left.text_gesture.connect(self._on_text_gesture)
+        self.canvas_right.text_gesture.connect(self._on_text_gesture)
         self.canvas_left.region_committed.connect(
             lambda r: self._on_region_committed(r, "left")
         )
@@ -465,7 +578,9 @@ class PageView(QWidget):
         self.scroll.viewport().installEventFilter(self)
 
         self._empty_hint = QLabel(
-            "尚未打开 PDF\n\n请使用菜单「文件 → 打开 PDF」打开文件"
+            "尚未打开 PDF\n\n"
+            "使用菜单「文件 → 打开 PDF…」可一次加入多个文件。\n"
+            "左侧文件列表可继续添加、拖动排序，并在文件之间插入空白页。"
         )
         self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_hint.setWordWrap(True)
@@ -561,6 +676,11 @@ class PageView(QWidget):
     ) -> None:
         self._session = session
         self._index = index
+        grouped: dict[int, list[CharInfo]] = {}
+        if index is not None:
+            for ch in index.chars:
+                grouped.setdefault(ch.page, []).append(ch)
+        self._chars_by_page = grouped
         if session:
             self._stack.setCurrentWidget(self.scroll)
             self._set_chrome_enabled(True)
@@ -579,6 +699,7 @@ class PageView(QWidget):
             self.layout_combo,
             self.zoom_combo,
             self.btn_style,
+            self.btn_text,
             self.btn_region,
         ):
             w.setEnabled(on)
@@ -866,33 +987,76 @@ class PageView(QWidget):
 
             spread = f"对开 {_fmt(left_d)}|{_fmt(right_d)}"
         cont = "连续" if self._continuous else "分页"
+        source = self._session.page_label(self._page)
+        source_bit = f" · {source}" if source else ""
         self.status.setText(
             f"{self._layout_label()} · {cont} · {spread}"
-            f"（PDF {self._page + 1}/{self._session.page_count}）"
+            f"（PDF {self._page + 1}/{self._session.page_count}{source_bit}）"
             f" · {self._zoom_mode.value} · {self._effective_zoom() * 100:.0f}%"
         )
 
     def _set_pick_mode(self, mode: PickMode) -> None:
         for c in (self.canvas_left, self.canvas_right):
             c.pick_mode = mode
+        if mode != PickMode.TEXT:
+            self._clear_text_selection()
 
-    def _toggle_style(self, on: bool) -> None:
+    def _pick_buttons(self) -> dict[PickMode, QToolButton]:
+        return {
+            PickMode.STYLE: self.btn_style,
+            PickMode.TEXT: self.btn_text,
+            PickMode.REGION: self.btn_region,
+        }
+
+    def _toggle_pick(self, mode: PickMode, on: bool) -> None:
+        buttons = self._pick_buttons()
         if on:
-            self.btn_region.blockSignals(True)
-            self.btn_region.setChecked(False)
-            self.btn_region.blockSignals(False)
-            self._set_pick_mode(PickMode.STYLE)
-        elif not self.btn_region.isChecked():
+            for other_mode, other in buttons.items():
+                if other_mode == mode:
+                    continue
+                other.blockSignals(True)
+                other.setChecked(False)
+                other.blockSignals(False)
+            self._set_pick_mode(mode)
+        elif not any(button.isChecked() for button in buttons.values()):
             self._set_pick_mode(PickMode.NONE)
 
-    def _toggle_region(self, on: bool) -> None:
-        if on:
-            self.btn_style.blockSignals(True)
-            self.btn_style.setChecked(False)
-            self.btn_style.blockSignals(False)
-            self._set_pick_mode(PickMode.REGION)
-        elif not self.btn_style.isChecked():
-            self._set_pick_mode(PickMode.NONE)
+    def _clear_text_selection(self) -> None:
+        self.canvas_left.set_text_selection([])
+        self.canvas_right.set_text_selection([])
+
+    def _show_text_selection(self, page: int, boxes: list[BBox]) -> None:
+        for canvas in (self.canvas_left, self.canvas_right):
+            if canvas.pdf_page == page:
+                canvas.set_text_selection(boxes)
+            elif canvas._text_selection:
+                canvas.set_text_selection([])
+
+    def _on_text_gesture(
+        self,
+        page: int,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        finished: bool,
+    ) -> None:
+        if self.canvas_right.pick_mode != PickMode.TEXT:
+            self._clear_text_selection()
+            return
+        chars = selection_chars(self._chars_by_page.get(page, []), x0, y0, x1, y1)
+        if not finished:
+            self._show_text_selection(page, [c.bbox for c in chars])
+            return
+        self._clear_text_selection()
+        text = "".join(c.text for c in chars)
+        if not text.strip():
+            return
+        self.text_picked.emit(text)
+        self.btn_text.blockSignals(True)
+        self.btn_text.setChecked(False)
+        self.btn_text.blockSignals(False)
+        self._set_pick_mode(PickMode.NONE)
 
     def _char_at(self, pdf_page: int, x: float, y: float) -> CharInfo | None:
         if not self._index:

@@ -32,6 +32,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..binder import (
+    BlankPart,
+    FilePart,
+    assemble_binder,
+    composition_key,
+    file_part_from_index,
+    logical_pages,
+)
 from ..batch import (
     BatchLineResult,
     BatchSession,
@@ -72,6 +80,7 @@ from ..renderer import PdfRenderSession
 from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
 from ..search_engine import filter_hits, search
 from .check_dialog import CheckDialog
+from .file_list import FileListPanel
 from .hit_detail_bar import HitDetailBar
 from .hit_grid import HitGrid
 from .page_view import PageView
@@ -107,7 +116,7 @@ class MainWindow(QMainWindow):
         prefs_path: str | Path | None = None,
     ):
         super().__init__()
-        self.setWindowTitle("PDFSearchViewer — 印前文字一致性检查")
+        self.setWindowTitle("PDFSearchViewer")
         self.resize(1400, 900)
 
         self._checks_dir_override = (
@@ -119,6 +128,9 @@ class MainWindow(QMainWindow):
         self.prefs = load_prefs(self._prefs_path)
         self.cache = IndexCache(cache_path)
         self.index: DocumentIndex | None = None
+        self._file_indexes: dict[str, DocumentIndex] = {}
+        self._binder_key: tuple | None = None
+        self._applied_parts: list[FilePart | BlankPart] = []
         self.hits: list[Hit] = []
         self.camera = CameraSettings()
         self.render_session: PdfRenderSession | None = None
@@ -163,6 +175,10 @@ class MainWindow(QMainWindow):
         left_l = QVBoxLayout(left)
         left_l.setContentsMargins(0, 0, 0, 0)
         left_l.setSpacing(4)
+        self.file_list = FileListPanel()
+        self.file_list.add_requested.connect(self._add_pdfs)
+        self.file_list.composition_changed.connect(self._on_binder_edited)
+        left_l.addWidget(self.file_list, stretch=1)
         self.search_panel = SearchPanel()
         self.search_panel.search_requested.connect(self.run_search)
         self.search_panel.filters_changed.connect(self._on_filters_changed)
@@ -189,21 +205,26 @@ class MainWindow(QMainWindow):
         )
         self.search_panel.installEventFilter(self)
         left_l.addWidget(self._search_scroll, stretch=0)
-        left_l.addWidget(QLabel("已保存会话"))
+        self._session_label = QLabel("已保存会话")
+        left_l.addWidget(self._session_label)
         self.session_list = QListWidget()
         self.session_list.itemDoubleClicked.connect(self._load_session)
         row_h = max(18, self.session_list.fontMetrics().height() + 6)
-        self.session_list.setMinimumHeight(row_h * 5 + 8)
+        self._session_min_h = row_h * 5 + 8
+        self.session_list.setMinimumHeight(self._session_min_h)
         self.session_list.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         self.session_list.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-        left_l.addWidget(self.session_list, stretch=1)
-        refresh_btn = QPushButton("刷新会话列表")
-        refresh_btn.clicked.connect(self._refresh_sessions)
-        left_l.addWidget(refresh_btn)
+        left_l.addWidget(self.session_list, stretch=0)
+        self._session_refresh = QPushButton("刷新会话列表")
+        self._session_refresh.clicked.connect(self._refresh_sessions)
+        left_l.addWidget(self._session_refresh)
+        self._left_pane = left
+        self._fitting_sessions = False
+        left.installEventFilter(self)
 
         # Center: camera + grid + detail
         center = QWidget()
@@ -294,6 +315,7 @@ class MainWindow(QMainWindow):
 
         self.page_view = PageView()
         self.page_view.style_picked.connect(self._on_style_picked)
+        self.page_view.text_picked.connect(self._on_text_picked)
         self.page_view.region_picked.connect(self._on_region_picked)
         self.page_view.region_adjusted.connect(self._on_region_adjusted)
 
@@ -341,13 +363,47 @@ class MainWindow(QMainWindow):
             and event.type() == QEvent.Type.LayoutRequest
         ):
             self._search_scroll.updateGeometry()
+        elif watched is self._left_pane and event.type() == QEvent.Type.Resize:
+            self._fit_session_list()
         return super().eventFilter(watched, event)
+
+    def _fit_session_list(self) -> None:
+        """Keep the saved-session list at two thirds of the height it used to fill."""
+        if self._fitting_sessions:
+            return
+        left = self._left_pane
+        if left.height() <= 0:
+            return
+        layout = left.layout()
+        margins = layout.contentsMargins()
+        spacing = max(0, layout.spacing())
+        fixed = (
+            self._search_scroll.sizeHint().height()
+            + self._session_label.sizeHint().height()
+            + self._session_refresh.sizeHint().height()
+            + margins.top()
+            + margins.bottom()
+            + spacing * 4
+        )
+        full = left.height() - fixed - self.file_list.minimumSizeHint().height()
+        target = max(self._session_min_h, int(round(full * 2 / 3)))
+        if self.session_list.height() == target and self.session_list.maximumHeight() == target:
+            return
+        self._fitting_sessions = True
+        try:
+            self.session_list.setFixedHeight(target)
+        finally:
+            self._fitting_sessions = False
 
     def _build_menu(self) -> None:
         self._toolbar = QToolBar("主工具")
         self.addToolBar(self._toolbar)
-        open_act = QAction("打开 PDF", self)
+        open_act = QAction("打开 PDF…", self)
+        open_act.setToolTip("一次选择一个或多个 PDF。列表不为空时，可替换或追加。")
         open_act.triggered.connect(self.open_pdf)
+        add_act = QAction("添加 PDF…", self)
+        add_act.setToolTip("把一个或多个 PDF 追加到文件列表末尾。")
+        add_act.triggered.connect(self._add_pdfs)
         batch_act = QAction("批处理搜索…", self)
         batch_act.triggered.connect(self.open_batch)
         export_csv = QAction("导出 CSV", self)
@@ -357,12 +413,14 @@ class MainWindow(QMainWindow):
         save_sess = QAction("保存会话", self)
         save_sess.triggered.connect(self.save_session)
         self._toolbar.addAction(open_act)
+        self._toolbar.addAction(add_act)
         self._toolbar.addAction(save_sess)
         self._toolbar.addAction(export_csv)
         self._toolbar.addAction(export_json)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(open_act)
+        menu.addAction(add_act)
         menu.addAction(batch_act)
         menu.addAction(save_sess)
         menu.addAction(export_csv)
@@ -552,59 +610,212 @@ class MainWindow(QMainWindow):
         self.run_search(self.search_panel.build_search_query())
 
     def open_pdf(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "打开 PDF", "", "PDF (*.pdf)")
-        if not path:
-            return
-        self._load_pdf(path)
+        self._pick_pdfs(replace=True)
 
-    def _load_pdf(self, path: str) -> None:
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    def _add_pdfs(self) -> None:
+        self._pick_pdfs(replace=False)
+
+    def _pick_pdfs(self, *, replace: bool) -> None:
+        title = "打开 PDF" if replace else "添加 PDF"
+        paths, _ = QFileDialog.getOpenFileNames(self, title, "", "PDF (*.pdf)")
+        if not paths:
+            return
+        if replace and self.file_list.parts():
+            choice = self._ask_replace_or_append()
+            if choice is None:
+                return
+            replace = choice
+        self._ingest_paths(paths, replace=replace)
+
+    def _ask_replace_or_append(self) -> bool | None:
+        box = QMessageBox(self)
+        box.setWindowTitle("打开 PDF")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("文件列表里已有文件。这些 PDF 要替换当前列表，还是追加到末尾？")
+        replace_btn = box.addButton("替换", QMessageBox.ButtonRole.AcceptRole)
+        append_btn = box.addButton("追加", QMessageBox.ButtonRole.YesRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(replace_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is replace_btn:
+            return True
+        if clicked is append_btn:
+            return False
+        return None
+
+    def _ingest_paths(self, paths: list[str], *, replace: bool) -> None:
+        parts, errors, cancelled = self._load_file_parts(paths)
+        if cancelled:
+            self.statusBar().showMessage("已取消，未改变文件列表")
+        if errors:
+            QMessageBox.warning(self, "部分文件未能加入", "\n".join(errors))
+        if cancelled or not parts:
+            return
+        if replace:
+            self.file_list.set_parts(parts)
+        else:
+            self.file_list.add_parts(parts)
+        self._apply_binder(status_prefix="已打开" if replace else "已添加")
+
+    def _load_file_parts(
+        self, paths: list[str]
+    ) -> tuple[list[FilePart], list[str], bool]:
+        class _Cancelled(Exception):
+            pass
+
+        progress = QProgressDialog("正在加入 PDF…", "取消", 0, max(1, len(paths)), self)
+        progress.setWindowTitle("打开 PDF")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(400)
+        progress.setValue(0)
+        loaded: list[FilePart] = []
+        errors: list[str] = []
+        cancelled = False
         try:
-            fp = file_fingerprint(path)
-            cached = self.cache.get_index(fp)
-            if cached and Path(cached.path).exists():
-                # Prefer cache if fingerprint matches; update path if moved
-                cached.path = str(Path(path).resolve())
-                self.index = cached
-                self.statusBar().showMessage(f"已从缓存加载索引：{Path(path).name}，{cached.page_count} 页")
-            else:
-                self.statusBar().showMessage("正在建立索引…")
+            for i, path in enumerate(paths):
+                if progress.wasCanceled():
+                    cancelled = True
+                    break
+                name = Path(path).name
+                progress.setLabelText(f"{i + 1}/{len(paths)}  {name}")
+                progress.setValue(i)
                 QApplication.processEvents()
 
-                def prog(cur, total):
-                    self.statusBar().showMessage(f"索引中 {cur}/{total}")
+                def on_page(cur: int, total: int, *, name: str = name, i: int = i) -> None:
+                    progress.setLabelText(
+                        f"{i + 1}/{len(paths)}  {name}    索引 {cur}/{total}"
+                    )
                     QApplication.processEvents()
+                    if progress.wasCanceled():
+                        raise _Cancelled()
 
-                self.index = index_pdf(path, progress=prog)
-                self.cache.put_index(self.index)
-                self.statusBar().showMessage(
-                    f"已索引：{Path(path).name}，{self.index.page_count} 页，"
-                    f"{len(self.index.chars)} 字符"
-                )
-
-            if self.render_session:
-                self.render_session.close()
-            self.render_session = PdfRenderSession(path)
-            self.hits = []
-            self.current_search_id = None
-            self._hit_by_id = {}
-            self._shown_by_id = {}
-            self.search_panel._close_batch()
-            offset = self.search_panel.page_offset_value()
-            self.hit_grid.set_page_offset(offset)
-            self.hit_grid.set_hits([])
-            self.stats_panel.set_hits([])
-            self.detail_bar.clear()
-            self.page_view.set_session(self.render_session, self.index)
-            self.page_view.set_page_offset(offset)
-            self.page_view.set_hits([])
-            self.search_panel.set_page_count(self.index.page_count)
-            self._refresh_sessions()
-            self.center_tabs.setCurrentWidget(self.page_view)
-        except Exception as e:
-            QMessageBox.critical(self, "打开失败", str(e))
+                try:
+                    index = self._index_one(path, on_page)
+                except _Cancelled:
+                    cancelled = True
+                    break
+                except Exception as exc:
+                    errors.append(f"{name}: {exc}")
+                    continue
+                loaded.append(file_part_from_index(index))
         finally:
-            QApplication.restoreOverrideCursor()
+            progress.setValue(progress.maximum())
+            progress.close()
+        if cancelled:
+            return [], errors, True
+        return loaded, errors, False
+
+    def _index_one(self, path: str, on_page) -> DocumentIndex:
+        fingerprint = file_fingerprint(path)
+        cached = self._file_indexes.get(fingerprint)
+        if cached is not None:
+            return cached
+        stored = self.cache.get_index(fingerprint)
+        if stored is not None and Path(stored.path).exists():
+            stored.path = str(Path(path).resolve())
+            self._file_indexes[fingerprint] = stored
+            return stored
+        indexed = index_pdf(path, progress=on_page)
+        self.cache.put_index(indexed)
+        self._file_indexes[fingerprint] = indexed
+        return indexed
+
+    def _on_binder_edited(self) -> None:
+        self._apply_binder(status_prefix="文件列表已更新")
+
+    def _apply_binder(self, *, status_prefix: str) -> None:
+        parts = self.file_list.parts()
+        key = composition_key(parts)
+        if key == self._binder_key:
+            return
+        try:
+            index, session = self._compose(parts)
+        except Exception as exc:
+            self.file_list.set_parts(self._applied_parts)
+            QMessageBox.critical(self, "无法组成文件列表", str(exc))
+            return
+        had_hits = bool(self.hits)
+        self._binder_key = key
+        self._applied_parts = list(parts)
+        self._install_document(index, session, status_prefix=status_prefix, had_hits=had_hits)
+
+    def _compose(
+        self, parts: list[FilePart | BlankPart]
+    ) -> tuple[DocumentIndex | None, PdfRenderSession | None]:
+        if not parts:
+            return None, None
+        indexes: dict[str, DocumentIndex] = {}
+        for part in parts:
+            if not isinstance(part, FilePart):
+                continue
+            index = self._file_indexes.get(part.fingerprint)
+            if index is None:
+                raise RuntimeError(f"缺少索引：{Path(part.path).name}")
+            indexes[part.fingerprint] = index
+        document = assemble_binder(parts, indexes)
+        pages = logical_pages(parts, indexes)
+        session = PdfRenderSession(pages=pages) if pages else None
+        return document, session
+
+    def _install_document(
+        self,
+        index: DocumentIndex | None,
+        session: PdfRenderSession | None,
+        *,
+        status_prefix: str,
+        had_hits: bool,
+    ) -> None:
+        self.hits = []
+        self.current_search_id = None
+        self._hit_by_id = {}
+        self._shown_by_id = {}
+        self.search_panel.hide_batch()
+        self._drop_batch_filter()
+        offset = self.search_panel.page_offset_value()
+        self.hit_grid.set_page_offset(offset)
+        self.hit_grid.set_hits([])
+        self.stats_panel.set_hits([])
+        self.detail_bar.clear()
+        if self.render_session is not None:
+            self.render_session.close()
+        self.index = index
+        self.render_session = session
+        self.page_view.set_session(session, index)
+        self.page_view.set_page_offset(offset)
+        self.page_view.set_hits([])
+        self.search_panel.set_page_count(0 if index is None else index.page_count)
+        self._refresh_sessions()
+        if session is not None:
+            self.center_tabs.setCurrentWidget(self.page_view)
+        self._update_title()
+        message = self._binder_status(status_prefix)
+        if had_hits:
+            message += "。请重新搜索"
+        self.statusBar().showMessage(message)
+
+    def _binder_status(self, prefix: str) -> str:
+        parts = self._applied_parts
+        if not parts or self.index is None:
+            return "文件列表已清空"
+        files = sum(isinstance(part, FilePart) for part in parts)
+        blanks = sum(isinstance(part, BlankPart) for part in parts)
+        extra = f"，含空白页 {blanks}" if blanks else ""
+        return f"{prefix}：{files} 个文件{extra}，共 {self.index.page_count} 页"
+
+    def _update_title(self) -> None:
+        parts = self._applied_parts
+        files = [part for part in parts if isinstance(part, FilePart)]
+        if not parts or self.index is None:
+            self.setWindowTitle("PDFSearchViewer")
+        elif not files:
+            self.setWindowTitle(f"PDFSearchViewer — 空白页 {self.index.page_count}")
+        elif len(parts) == 1:
+            self.setWindowTitle(f"PDFSearchViewer — {Path(files[0].path).name}")
+        else:
+            self.setWindowTitle(
+                f"PDFSearchViewer — {len(files)} 个文件，{self.index.page_count} 页"
+            )
 
     def run_search(self, query: SearchQuery) -> None:
         if not self.index:
@@ -1053,6 +1264,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"已拾取样式 {font} {size:.1f}pt {color_to_hex(color)} 并过滤"
         )
+
+    def _on_text_picked(self, text: str) -> None:
+        self.search_panel.apply_text_pick(text)
+        self.run_search(self.search_panel.build_search_query())
+        shown = text if len(text) <= 40 else text[:40] + "…"
+        detail = self.statusBar().currentMessage()
+        message = f"已拾取文本「{shown}」并按字面搜索"
+        if detail and not detail.startswith("已拾取"):
+            message = f"{message} · {detail}"
+        self.statusBar().showMessage(message)
 
     def _on_filters_changed(self) -> None:
         self._refresh_presentation()
