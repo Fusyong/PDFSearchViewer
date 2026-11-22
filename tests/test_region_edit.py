@@ -1,0 +1,107 @@
+"""Coordinate-filter rectangle hit-testing and drag math."""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+
+from pdfsearchviewer.region_edit import (
+    RegionHandle,
+    apply_handle_drag,
+    hit_test_handle,
+    normalize_bbox,
+)
+from pdfsearchviewer.ui.page_view import PageView, _PageCanvas
+from pdfsearchviewer.ui.search_panel import SearchPanel
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+def test_normalize_and_resize_handles():
+    assert normalize_bbox((10, 20, 5, 8)) == (5, 8, 10, 20)
+    start = (10.0, 20.0, 40.0, 50.0)
+    moved = apply_handle_drag(start, RegionHandle.MOVE, dx=3, dy=-2)
+    assert moved == (13.0, 18.0, 43.0, 48.0)
+    east = apply_handle_drag(start, RegionHandle.E, dx=5, dy=0)
+    assert east == (10.0, 20.0, 45.0, 50.0)
+    north = apply_handle_drag(start, RegionHandle.N, dx=0, dy=-4)
+    assert north == (10.0, 16.0, 40.0, 50.0)
+    clamped = apply_handle_drag(
+        start,
+        RegionHandle.MOVE,
+        dx=100,
+        dy=100,
+        bounds=(0.0, 0.0, 60.0, 70.0),
+    )
+    assert clamped[2] <= 60.0
+    assert clamped[3] <= 70.0
+
+
+def test_hit_test_corners_and_interior():
+    box = (0.0, 0.0, 100.0, 50.0)
+    assert (
+        hit_test_handle(box, 0, 0, zoom=1.0, origin=(0.0, 0.0)) == RegionHandle.NW
+    )
+    assert (
+        hit_test_handle(box, 100, 50, zoom=1.0, origin=(0.0, 0.0)) == RegionHandle.SE
+    )
+    assert (
+        hit_test_handle(box, 50, 25, zoom=1.0, origin=(0.0, 0.0)) == RegionHandle.MOVE
+    )
+    assert hit_test_handle(box, 200, 200, zoom=1.0, origin=(0.0, 0.0)) is None
+
+
+def test_canvas_keeps_region_after_set(qapp):
+    canvas = _PageCanvas()
+    img = QImage(200, 200, QImage.Format.Format_RGB32)
+    img.fill(Qt.GlobalColor.white)
+    canvas.set_page_image(img, 1.0, page_bounds=(0.0, 0.0, 200.0, 200.0))
+    canvas.set_filter_region((20.0, 30.0, 80.0, 90.0))
+    assert canvas.filter_region() == (20.0, 30.0, 80.0, 90.0)
+    # Re-render must not wipe the overlay.
+    canvas.set_page_image(img, 2.0, page_bounds=(0.0, 0.0, 200.0, 200.0))
+    assert canvas.filter_region() == (20.0, 30.0, 80.0, 90.0)
+    canvas.set_filter_region(None)
+    assert canvas.filter_region() is None
+
+
+def test_page_view_region_syncs_with_search_panel(qapp, tmp_path):
+    panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    view = PageView()
+    img = QImage(300, 400, QImage.Format.Format_RGB32)
+    img.fill(Qt.GlobalColor.white)
+    view.canvas.set_page_image(img, 1.0, page_bounds=(0.0, 0.0, 300.0, 400.0))
+
+    committed = []
+    view.region_picked.connect(committed.append)
+    view.canvas.set_filter_region((10.0, 20.0, 110.0, 120.0))
+    view.canvas.region_committed.emit((10.0, 20.0, 110.0, 120.0))
+    assert committed == [(10.0, 20.0, 110.0, 120.0)]
+
+    panel.apply_region((10.0, 20.0, 110.0, 120.0), apply=False)
+    assert panel.use_region.isChecked()
+    assert panel.region_x0.value() == pytest.approx(10.0)
+    assert panel.region_y1.value() == pytest.approx(120.0)
+
+    panel.region_x1.setValue(150)
+    style, _, _ = panel.presentation_filters()
+    assert style.region is not None
+    assert style.region[2] == pytest.approx(150.0)
+    view.set_filter_region(style.region)
+    assert view.canvas.filter_region()[2] == pytest.approx(150.0)
+
+    panel.use_region.setChecked(False)
+    style, _, _ = panel.presentation_filters()
+    assert style.region is None
+    view.set_filter_region(None)
+    assert view.canvas.filter_region() is None

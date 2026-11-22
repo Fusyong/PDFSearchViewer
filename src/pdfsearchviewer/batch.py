@@ -7,8 +7,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-from .models import DocumentIndex, Hit, SearchQuery
-from .search_engine import search
+from .models import DocumentIndex, Hit, SearchQuery, StyleFilter
+from .search_engine import DEFAULT_MAX_HITS, search
 
 
 class PatternFileError(ValueError):
@@ -23,6 +23,7 @@ class BatchLineResult:
     pattern: str
     hits: list[Hit] = field(default_factory=list)
     error: str | None = None
+    truncated: bool = False
 
 
 @dataclass
@@ -125,12 +126,19 @@ def run_batch(
     lines: list[tuple[int, str]],
     *,
     on_progress: Callable[[int, int, str], bool] | None = None,
+    max_hits: int | None = DEFAULT_MAX_HITS,
+    max_raw_hits: int | None = None,
+    style: StyleFilter | None = None,
+    page_from: int | None = None,
+    page_to: int | None = None,
 ) -> list[BatchLineResult]:
     """Search each line with ``template`` options, replacing only the pattern.
 
     ``on_progress(index, total, pattern)`` is called before each line.
     Return False from it to stop; results gathered so far are returned.
     An invalid pattern is recorded on that line and does not abort the rest.
+    Each line is capped by ``max_hits`` the same way as a normal search
+    (counting hits that pass optional presentation filters).
     """
     total = len(lines)
     results: list[BatchLineResult] = []
@@ -139,13 +147,28 @@ def run_batch(
             break
         query = replace(template, pattern=pattern)
         try:
-            hits = search(index, query)
+            search_kwargs: dict = {
+                "max_hits": max_hits,
+                "style": style,
+                "page_from": page_from,
+                "page_to": page_to,
+            }
+            if max_raw_hits is not None:
+                search_kwargs["max_raw_hits"] = max_raw_hits
+            outcome = search(index, query, **search_kwargs)
         except ValueError as e:
             results.append(
                 BatchLineResult(line_no=line_no, pattern=pattern, error=str(e))
             )
             continue
-        results.append(BatchLineResult(line_no=line_no, pattern=pattern, hits=hits))
+        results.append(
+            BatchLineResult(
+                line_no=line_no,
+                pattern=pattern,
+                hits=outcome.hits,
+                truncated=outcome.truncated,
+            )
+        )
     return results
 
 

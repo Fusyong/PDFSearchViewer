@@ -51,7 +51,9 @@ class StatsPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
         self.summary = QLabel("命中: 0")
         self.summary.setWordWrap(True)
         self.group_by = QComboBox()
@@ -65,8 +67,7 @@ class StatsPanel(QWidget):
 
         top = QHBoxLayout()
         top.addWidget(QLabel("分组"))
-        top.addWidget(self.group_by)
-        top.addStretch(1)
+        top.addWidget(self.group_by, stretch=1)
 
         self.table = QTableWidget(0, 2)
         self.table.setVerticalHeader(_RowNumberHeader(self.table))
@@ -76,12 +77,14 @@ class StatsPanel(QWidget):
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.table.itemSelectionChanged.connect(self._on_select)
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
 
         self.clear_filter_btn_hint = QLabel("点击行筛选小窗；再点空白取消")
         self.clear_filter_btn_hint.setStyleSheet("color: #666; font-size: 11px;")
@@ -143,20 +146,20 @@ class StatsPanel(QWidget):
         return self.table.verticalHeader().sizeHint().width()
 
     def _apply_column_widths(self) -> None:
-        """Fit both columns to their text, and never wider than the cap."""
+        """Keep the count column readable; the group column fills the pane."""
         if self._fitting:
             return
         self._fitting = True
         try:
-            group_min, group_max, count_min, count_max = self._column_bounds()
-            group_w = min(max(self._content_width(0), group_min), group_max)
+            group_min, _group_max, count_min, count_max = self._column_bounds()
             count_w = min(max(self._content_width(1), count_min), count_max)
-            self.table.setColumnWidth(0, group_w)
             self.table.setColumnWidth(1, count_w)
+            self.table.horizontalHeader().setMinimumSectionSize(group_min)
+            # Pane width comes from the splitter; do not shrink-wrap the table.
+            self.table.setMinimumWidth(0)
             row_w = self._row_header_width()
             chrome = self.table.frameWidth() * 2
-            chrome += self.table.verticalScrollBar().sizeHint().width()
-            self.table.setFixedWidth(group_w + count_w + row_w + chrome)
+            self.setMinimumWidth(group_min + count_min + row_w + chrome + 8)
         finally:
             self._fitting = False
 

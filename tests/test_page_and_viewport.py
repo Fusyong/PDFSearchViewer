@@ -36,7 +36,7 @@ def test_page_offset_roundtrip():
 
 
 def test_region_filter(doc_index):
-    all_hits = search(doc_index, SearchQuery(pattern=".", is_regex=True))
+    all_hits = search(doc_index, SearchQuery(pattern=".", is_regex=True)).hits
     assert len(all_hits) > 0
     region = (0.0, 0.0, 400.0, 100.0)
     hits = filter_hits(

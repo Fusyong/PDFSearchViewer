@@ -343,6 +343,7 @@ def _query_to_json(query: SearchQuery) -> str:
                 "unify_digits": query.normalize.unify_digits,
                 "unify_dashes": query.normalize.unify_dashes,
                 "collapse_single_newlines": query.normalize.collapse_single_newlines,
+                "ignore_page_breaks": query.normalize.ignore_page_breaks,
             },
             "style": {
                 "fonts": query.style.fonts,
@@ -377,6 +378,7 @@ def _query_from_json(s: str) -> SearchQuery:
             unify_dashes=n.get("unify_dashes", False),
             collapse_single_newlines=n.get("collapse_single_newlines", False)
             or d.get("dotall", False),
+            ignore_page_breaks=n.get("ignore_page_breaks", False),
         ),
         style=StyleFilter(
             fonts=st.get("fonts", []),

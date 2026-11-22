@@ -86,11 +86,14 @@ class StyleFilter:
 
 @dataclass
 class NormalizeOptions:
+    # Spaces / tabs / ideographic space — not newlines (见 ignore_page_breaks)
     strip_whitespace: bool = False
     unify_digits: bool = False  # reserved
     unify_dashes: bool = False  # reserved
-    # Drop lone \n (soft wrap); keep a barrier for \n\n+ (blank line / page)
+    # Drop lone \n (soft wrap); keep a barrier for \n\n+ unless ignore_page_breaks
     collapse_single_newlines: bool = False
+    # Drop \n\n+ page / blank-line barriers so '.' can cross pages
+    ignore_page_breaks: bool = False
 
     def any_enabled(self) -> bool:
         return (
@@ -98,6 +101,7 @@ class NormalizeOptions:
             or self.unify_digits
             or self.unify_dashes
             or self.collapse_single_newlines
+            or self.ignore_page_breaks
         )
 
 

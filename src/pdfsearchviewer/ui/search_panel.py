@@ -17,11 +17,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from ..checks import CheckParams
 from ..models import BBox, NormalizeOptions, SearchQuery, StyleFilter, StyleMatchMode
 from ..normalize import color_to_hex, parse_hex_color
 from ..page_numbers import to_display_page, to_pdf_page
@@ -68,7 +70,13 @@ class SearchPanel(QWidget):
 
     def __init__(self, parent=None, *, recent_path: str | Path | None = None):
         super().__init__(parent)
+        # Cap height at content sizeHint so a taller scroll viewport leaves
+        # empty space below the form, not above「搜索」.
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 0, 4, 4)
+        layout.setSpacing(4)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.pattern = PatternBox()
         self.pattern.setToolTip(
@@ -95,20 +103,29 @@ class SearchPanel(QWidget):
         self.dotall = QCheckBox("忽略单个换行")
         self.dotall.setChecked(True)
         self.dotall.setToolTip(
-            "匹配时去掉单个换行，便于搜跨行词语；连续两个及以上换行（空行）仍保留为分隔，可用 $ 锚定。"
+            "软换行不阻断匹配：字面量可跨行拼接，.* / .+ 也可跨过单个换行；"
+            "空行 / 换页仍保留为分隔，除非勾选「忽略换页符」。"
+        )
+        self.ignore_page_breaks = QCheckBox("忽略换页符")
+        self.ignore_page_breaks.setChecked(False)
+        self.ignore_page_breaks.setToolTip(
+            "去掉空行与页间断开。勾选后 .* / .+ 可跨页匹配；"
+            "过宽的式子更容易命中过多，请慎用。"
         )
         self.strip_ws = QCheckBox("忽略空白")
         self.strip_ws.setChecked(True)
         self.strip_ws.setToolTip(
-            "忽略搜索字符串和页面文本两侧的空白字符后再匹配。"
+            "匹配前去掉搜索式与页面文本中的空格、制表符等（不含换行）。"
+            "做空格体例检查时请取消勾选。"
         )
 
         opts = QVBoxLayout()
         opts.addWidget(self.is_regex)
         opts.addWidget(self.case_insensitive)
         opts.addWidget(self.whole_word)
-        opts.addWidget(self.dotall)
         opts.addWidget(self.strip_ws)
+        opts.addWidget(self.dotall)
+        opts.addWidget(self.ignore_page_breaks)
 
         style_box = QGroupBox("样式过滤")
         form = QFormLayout(style_box)
@@ -223,7 +240,7 @@ class SearchPanel(QWidget):
         nav.addWidget(self.batch_rerun)
         nav.addWidget(self.batch_close)
         self.batch_list = QListWidget()
-        self.batch_list.setMaximumHeight(160)
+        self.batch_list.setMinimumHeight(120)
         self.batch_list.itemChanged.connect(self._on_batch_item_changed)
         batch_layout.addWidget(self.batch_file_label)
         batch_layout.addLayout(nav)
@@ -237,7 +254,6 @@ class SearchPanel(QWidget):
         layout.addWidget(page_box)
         layout.addLayout(btn_row)
         layout.addWidget(self.batch_box)
-        layout.addStretch(1)
 
         self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
         self._connect_filter_signals()
@@ -373,6 +389,73 @@ class SearchPanel(QWidget):
             return None
         return (x0, y0, x1, y1)
 
+    def apply_check(self, params: CheckParams) -> None:
+        """Copy a check onto the panel. Page offset stays with the open book.
+
+        Page-from / page-to are written only when the check turns page filtering
+        on. An unchecked range would otherwise replace the document's last page
+        with the unused default of 1.
+        """
+        widgets = (
+            self.pattern,
+            self.is_regex,
+            self.case_insensitive,
+            self.whole_word,
+            self.dotall,
+            self.ignore_page_breaks,
+            self.strip_ws,
+            self.use_style,
+            self.font_edit,
+            self.size_min,
+            self.size_max,
+            self.color_edit,
+            self.match_mode,
+            self.use_region,
+            self.region_x0,
+            self.region_y0,
+            self.region_x1,
+            self.region_y1,
+            self.use_page_range,
+            self.page_from,
+            self.page_to,
+        )
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            if params.pattern:
+                updated = self._recent.remember(params.pattern)
+                patterns = updated if updated is not None else self._recent.patterns
+                self._show_history(patterns, text=params.pattern)
+            else:
+                self._show_history(self._recent.patterns, text="")
+            self.is_regex.setChecked(params.is_regex)
+            self.case_insensitive.setChecked(params.case_insensitive)
+            self.whole_word.setChecked(params.whole_word)
+            self.dotall.setChecked(params.dotall)
+            self.ignore_page_breaks.setChecked(params.ignore_page_breaks)
+            self.strip_ws.setChecked(params.strip_whitespace)
+            self.use_style.setChecked(params.use_style)
+            self._on_style_toggled(params.use_style)
+            self.font_edit.setText(params.fonts)
+            self.size_min.setValue(params.size_min)
+            self.size_max.setValue(params.size_max)
+            self.color_edit.setText(params.colors)
+            mode_index = self.match_mode.findData(params.match_mode)
+            self.match_mode.setCurrentIndex(mode_index if mode_index >= 0 else 0)
+            self.use_region.setChecked(params.use_region)
+            self._on_region_toggled(params.use_region)
+            self.region_x0.setValue(params.region_x0)
+            self.region_y0.setValue(params.region_y0)
+            self.region_x1.setValue(params.region_x1)
+            self.region_y1.setValue(params.region_y1)
+            if params.use_page_range:
+                self.page_from.setValue(params.page_from)
+                self.page_to.setValue(params.page_to)
+            self.use_page_range.setChecked(params.use_page_range)
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+
     def build_search_query(self) -> SearchQuery:
         """Text search only — style / region / page are not included."""
         return SearchQuery(
@@ -384,6 +467,7 @@ class SearchPanel(QWidget):
             normalize=NormalizeOptions(
                 strip_whitespace=self.strip_ws.isChecked(),
                 collapse_single_newlines=self.dotall.isChecked(),
+                ignore_page_breaks=self.ignore_page_breaks.isChecked(),
             ),
         )
 
