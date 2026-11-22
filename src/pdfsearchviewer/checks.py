@@ -13,11 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import get_type_hints
 
-from .models import StyleMatchMode
+from .models import RegionScope, StyleMatchMode
 
 _VERSION = 1
 _INVALID_STEM = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _MATCH_MODES = {mode.value for mode in StyleMatchMode}
+_REGION_SCOPES = {scope.value for scope in RegionScope}
 
 # Fields the user can change. Name, note, and storage flags are not parameters.
 PARAM_FIELDS: tuple[str, ...] = (
@@ -35,10 +36,15 @@ PARAM_FIELDS: tuple[str, ...] = (
     "colors",
     "match_mode",
     "use_region",
-    "region_x0",
-    "region_y0",
-    "region_x1",
-    "region_y1",
+    "region_scope",
+    "region_left_x0",
+    "region_left_y0",
+    "region_left_x1",
+    "region_left_y1",
+    "region_right_x0",
+    "region_right_y0",
+    "region_right_x1",
+    "region_right_y1",
     "use_page_range",
     "page_from",
     "page_to",
@@ -59,14 +65,25 @@ FIELD_LABELS: dict[str, str] = {
     "colors": "字色",
     "match_mode": "匹配方式",
     "use_region": "启用坐标过滤",
-    "region_x0": "x0",
-    "region_y0": "y0",
-    "region_x1": "x1",
-    "region_y1": "y1",
+    "region_scope": "坐标作用",
+    "region_left_x0": "左页 x0",
+    "region_left_y0": "左页 y0",
+    "region_left_x1": "左页 x1",
+    "region_left_y1": "左页 y1",
+    "region_right_x0": "右页 x0",
+    "region_right_y0": "右页 y0",
+    "region_right_x1": "右页 x1",
+    "region_right_y1": "右页 y1",
     "use_page_range": "页码过滤",
     "page_from": "页码从",
     "page_to": "页码到",
 }
+
+REGION_SCOPE_LABELS: tuple[tuple[str, str], ...] = (
+    ("全部页（单页浏览）", RegionScope.GLOBAL.value),
+    ("书籍（左双右单）", RegionScope.BOOK.value),
+    ("对页（1|2、3|4…）", RegionScope.FACING.value),
+)
 
 MATCH_MODE_LABELS: tuple[tuple[str, str], ...] = (
     ("多数字符", StyleMatchMode.MAJORITY.value),
@@ -101,10 +118,15 @@ class CheckParams:
     colors: str = ""
     match_mode: str = StyleMatchMode.MAJORITY.value
     use_region: bool = False
-    region_x0: float = 0.0
-    region_y0: float = 0.0
-    region_x1: float = 0.0
-    region_y1: float = 0.0
+    region_scope: str = RegionScope.GLOBAL.value
+    region_left_x0: float = 0.0
+    region_left_y0: float = 0.0
+    region_left_x1: float = 0.0
+    region_left_y1: float = 0.0
+    region_right_x0: float = 0.0
+    region_right_y0: float = 0.0
+    region_right_x1: float = 0.0
+    region_right_y1: float = 0.0
     use_page_range: bool = False
     page_from: int = 1
     page_to: int = 1
@@ -219,6 +241,19 @@ def params_from_dict(
         if coerced is None:
             continue
         setattr(params, key, coerced)
+    # Migrate pre-dual-region files: region_x0..y1 → both sides, global scope.
+    if (
+        "region_left_x0" not in data
+        and "region_x0" in data
+        and isinstance(data.get("region_x0"), (int, float))
+    ):
+        for side in ("left", "right"):
+            for axis in ("x0", "y0", "x1", "y1"):
+                old = data.get(f"region_{axis}")
+                if isinstance(old, (int, float)) and not isinstance(old, bool):
+                    setattr(params, f"region_{side}_{axis}", float(old))
+        if "region_scope" not in data:
+            params.region_scope = RegionScope.GLOBAL.value
     return params
 
 
@@ -361,5 +396,7 @@ def _coerce(key: str, value: object) -> object | None:
     if not isinstance(value, str):
         return None
     if key == "match_mode" and value not in _MATCH_MODES:
+        return None
+    if key == "region_scope" and value not in _REGION_SCOPES:
         return None
     return value

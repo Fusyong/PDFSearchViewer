@@ -29,6 +29,7 @@ from ..checks import (
     FIELD_LABELS,
     MATCH_MODE_LABELS,
     PARAM_FIELDS,
+    REGION_SCOPE_LABELS,
     CheckParams,
     delete_user_check,
     diff_fields,
@@ -275,6 +276,11 @@ def _make_editor(key: str) -> QWidget:
         for label, value in MATCH_MODE_LABELS:
             box.addItem(label, value)
         return box
+    if key == "region_scope":
+        scope = QComboBox()
+        for label, value in REGION_SCOPE_LABELS:
+            scope.addItem(label, value)
+        return scope
     if key in {
         "is_regex",
         "case_insensitive",
@@ -297,7 +303,7 @@ def _make_editor(key: str) -> QWidget:
         spin_f.setSpecialValueText("不限")
         spin_f.setDecimals(2)
         return spin_f
-    if key.startswith("region_"):
+    if key.startswith("region_") and key != "region_scope":
         region = QDoubleSpinBox()
         region.setRange(-10000, 10000)
         region.setDecimals(2)

@@ -61,6 +61,14 @@ class StyleMatchMode(str, Enum):
     ANY = "any"
 
 
+class RegionScope(str, Enum):
+    """How left/right page regions map onto document pages."""
+
+    GLOBAL = "global"  # one box applies to every page (single-page browse)
+    BOOK = "book"  # even display → left, odd → right
+    FACING = "facing"  # pairs 1|2: odd → left, even → right
+
+
 @dataclass
 class StyleFilter:
     """Optional style predicates; None / empty means no constraint."""
@@ -70,8 +78,13 @@ class StyleFilter:
     size_max: Optional[float] = None
     size_tolerance: float = 0.1
     colors: list[int] = field(default_factory=list)  # exact sRGB ints
-    # page region in PDF coords (same as MuPDF); None = whole page
+    # Legacy single region (GLOBAL). Prefer region_left / region_right.
     region: Optional[BBox] = None
+    region_left: Optional[BBox] = None
+    region_right: Optional[BBox] = None
+    region_scope: RegionScope = RegionScope.GLOBAL
+    # Display-page offset used when resolving BOOK / FACING sides.
+    page_offset: int = 0
     match_mode: StyleMatchMode = StyleMatchMode.MAJORITY
 
     def is_empty(self) -> bool:
@@ -81,6 +94,15 @@ class StyleFilter:
             and self.size_max is None
             and not self.colors
             and self.region is None
+            and self.region_left is None
+            and self.region_right is None
+        )
+
+    def has_region_filter(self) -> bool:
+        return (
+            self.region is not None
+            or self.region_left is not None
+            or self.region_right is not None
         )
 
 

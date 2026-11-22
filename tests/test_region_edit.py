@@ -17,7 +17,7 @@ from pdfsearchviewer.region_edit import (
     hit_test_handle,
     normalize_bbox,
 )
-from pdfsearchviewer.ui.page_view import PageView, _PageCanvas
+from pdfsearchviewer.ui.page_view import PageLayout, PageView, _PageCanvas
 from pdfsearchviewer.ui.search_panel import SearchPanel
 
 
@@ -75,6 +75,21 @@ def test_canvas_keeps_region_after_set(qapp):
     assert canvas.filter_region() is None
 
 
+def test_page_view_default_layout_is_book(qapp):
+    view = PageView()
+    assert view._layout == PageLayout.BOOK
+    assert view.layout_combo.currentData() == PageLayout.BOOK.value
+    assert view._page_step() == 2
+    view._set_layout(PageLayout.SINGLE)
+    assert view._layout == PageLayout.SINGLE
+    assert view._page_step() == 1
+    assert view.canvas_left.isHidden()
+    view._set_layout(PageLayout.FACING)
+    assert view._layout == PageLayout.FACING
+    assert view._page_step() == 2
+    assert not view.canvas_left.isHidden()
+
+
 def test_page_view_region_syncs_with_search_panel(qapp, tmp_path):
     panel = SearchPanel(recent_path=tmp_path / "recent.json")
     view = PageView()
@@ -83,21 +98,25 @@ def test_page_view_region_syncs_with_search_panel(qapp, tmp_path):
     view.canvas.set_page_image(img, 1.0, page_bounds=(0.0, 0.0, 300.0, 400.0))
 
     committed = []
-    view.region_picked.connect(committed.append)
+    view.region_picked.connect(
+        lambda box, side, layout: committed.append((box, side, layout))
+    )
     view.canvas.set_filter_region((10.0, 20.0, 110.0, 120.0))
     view.canvas.region_committed.emit((10.0, 20.0, 110.0, 120.0))
-    assert committed == [(10.0, 20.0, 110.0, 120.0)]
+    # Default browse layout is book; right canvas → right-side region only.
+    assert committed == [((10.0, 20.0, 110.0, 120.0), "right", "book")]
 
-    panel.apply_region((10.0, 20.0, 110.0, 120.0), apply=False)
+    panel.apply_region((10.0, 20.0, 110.0, 120.0), side="both", apply=False)
     assert panel.use_region.isChecked()
-    assert panel.region_x0.value() == pytest.approx(10.0)
-    assert panel.region_y1.value() == pytest.approx(120.0)
+    assert panel.region_left_x0.value() == pytest.approx(10.0)
+    assert panel.region_right_y1.value() == pytest.approx(120.0)
 
-    panel.region_x1.setValue(150)
+    panel.region_left_x1.setValue(150)
+    panel.region_right_x1.setValue(150)
     style, _, _ = panel.presentation_filters()
     assert style.region is not None
     assert style.region[2] == pytest.approx(150.0)
-    view.set_filter_region(style.region)
+    view.set_filter_regions(style.region_left, style.region_right, global_region=True)
     assert view.canvas.filter_region()[2] == pytest.approx(150.0)
 
     panel.use_region.setChecked(False)
@@ -105,3 +124,17 @@ def test_page_view_region_syncs_with_search_panel(qapp, tmp_path):
     assert style.region is None
     view.set_filter_region(None)
     assert view.canvas.filter_region() is None
+
+
+def test_apply_region_side_only_updates_one_column(qapp, tmp_path):
+    panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.apply_region((1, 2, 3, 4), side="left", scope="book", apply=False)
+    assert panel.region_left_x0.value() == pytest.approx(1.0)
+    assert panel.region_right_x0.value() == pytest.approx(0.0)
+    panel.apply_region((10, 20, 30, 40), side="right", scope="book", apply=False)
+    assert panel.region_left_x0.value() == pytest.approx(1.0)
+    assert panel.region_right_x1.value() == pytest.approx(30.0)
+    style, _, _ = panel.presentation_filters()
+    assert style.region_scope.value == "book"
+    assert style.region_left == (1.0, 2.0, 3.0, 4.0)
+    assert style.region_right == (10.0, 20.0, 30.0, 40.0)

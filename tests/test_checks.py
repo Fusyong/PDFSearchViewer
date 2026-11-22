@@ -77,10 +77,14 @@ def test_user_check_roundtrip(tmp_path: Path):
         colors="#112233",
         match_mode=StyleMatchMode.ALL.value,
         use_region=True,
-        region_x0=1.0,
-        region_y0=2.5,
-        region_x1=30.0,
-        region_y1=40.0,
+        region_left_x0=1.0,
+        region_left_y0=2.5,
+        region_left_x1=30.0,
+        region_left_y1=40.0,
+        region_right_x0=1.0,
+        region_right_y0=2.5,
+        region_right_x1=30.0,
+        region_right_y1=40.0,
         use_page_range=True,
         page_from=3,
         page_to=8,
@@ -113,13 +117,38 @@ def test_user_check_roundtrip(tmp_path: Path):
     ):
         assert getattr(got, key) == getattr(params, key)
     assert got.size_min == pytest.approx(10.5)
-    assert got.region_y0 == pytest.approx(2.5)
+    assert got.region_left_y0 == pytest.approx(2.5)
+
+    # Legacy single-region files still load into both sides.
+    legacy = {
+        "version": 1,
+        "name": "旧坐标",
+        "note": "",
+        "pattern": "a",
+        "use_region": True,
+        "region_x0": 5,
+        "region_y0": 6,
+        "region_x1": 7,
+        "region_y1": 8,
+    }
+    (tmp_path / "旧坐标.json").write_text(
+        __import__("json").dumps(legacy, ensure_ascii=False), encoding="utf-8"
+    )
+    legacy_loaded = [c for c in load_user_checks(tmp_path) if c.name == "旧坐标"]
+    assert len(legacy_loaded) == 1
+    assert legacy_loaded[0].region_left_x0 == pytest.approx(5.0)
+    assert legacy_loaded[0].region_right_y1 == pytest.approx(8.0)
+    assert legacy_loaded[0].region_scope == "global"
 
     (tmp_path / "坏的.json").write_text("{", encoding="utf-8")
     (tmp_path / "不是对象.json").write_text("[]", encoding="utf-8")
-    assert [item.name for item in load_user_checks(tmp_path)] == ["自定义检查"]
+    assert sorted(item.name for item in load_user_checks(tmp_path)) == [
+        "旧坐标",
+        "自定义检查",
+    ]
 
     delete_user_check(path)
+    delete_user_check(legacy_loaded[0].path)
     assert load_user_checks(tmp_path) == []
 
 
@@ -224,10 +253,14 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
         colors="#112233, #00ff00",
         match_mode=StyleMatchMode.ALL.value,
         use_region=True,
-        region_x0=1,
-        region_y0=2,
-        region_x1=30,
-        region_y1=40,
+        region_left_x0=1,
+        region_left_y0=2,
+        region_left_x1=30,
+        region_left_y1=40,
+        region_right_x0=1,
+        region_right_y0=2,
+        region_right_x1=30,
+        region_right_y1=40,
         use_page_range=True,
         page_from=3,
         page_to=8,
@@ -250,6 +283,8 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     assert style.colors == [0x112233, 0x00FF00]
     assert style.match_mode == StyleMatchMode.ALL
     assert style.region == (1.0, 2.0, 30.0, 40.0)
+    assert style.region_left == (1.0, 2.0, 30.0, 40.0)
+    assert style.region_right == (1.0, 2.0, 30.0, 40.0)
     assert page_from == max(0, to_pdf_page(3, 4))
     assert page_to == max(0, to_pdf_page(8, 4))
 

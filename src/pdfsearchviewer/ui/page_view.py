@@ -30,7 +30,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import BBox, CharInfo, DocumentIndex, Hit, strip_font_subset
-from ..page_numbers import to_display_page, to_pdf_page
+from ..page_numbers import (
+    book_spread,
+    facing_spread,
+    to_display_page,
+    to_pdf_page,
+)
 from ..region_edit import (
     RegionHandle,
     apply_handle_drag,
@@ -42,6 +47,8 @@ from ..region_edit import (
 )
 from ..renderer import PdfRenderSession
 
+_SPREAD_GAP_PX = 12
+
 
 class ZoomMode(str, Enum):
     FIT_PAGE = "fit_page"
@@ -51,6 +58,14 @@ class ZoomMode(str, Enum):
     CUSTOM = "custom"
 
 
+class PageLayout(str, Enum):
+    """How many pages the browse view shows at once."""
+
+    BOOK = "book"  # even left, odd right; page 1 alone on the right
+    FACING = "facing"  # pairs 1|2, 3|4, …
+    SINGLE = "single"
+
+
 class PickMode(str, Enum):
     NONE = "none"
     STYLE = "style"
@@ -58,7 +73,7 @@ class PickMode(str, Enum):
 
 
 class _PageCanvas(QLabel):
-    clicked_pdf = Signal(float, float)
+    clicked_pdf = Signal(int, float, float)  # pdf_page, x, y
     # Finished create / resize / move (commit to filter).
     region_committed = Signal(object)
     # Live drag of an existing region (spins follow; filter waits for commit).
@@ -69,6 +84,7 @@ class _PageCanvas(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setMouseTracking(True)
         self.pick_mode = PickMode.NONE
+        self.pdf_page: int | None = None
         self._zoom = 1.0
         self._origin = (0.0, 0.0)
         # PDF page bounds (x0, y0, x1, y1); used to clamp region picks
@@ -82,6 +98,21 @@ class _PageCanvas(QLabel):
         self._b: QPoint | None = None
         self._highlights: list[BBox] = []
         self._base: QImage | None = None
+
+    def clear_page(self) -> None:
+        self.pdf_page = None
+        self._base = None
+        self._highlights = []
+        self.clear()
+        self.adjustSize()
+
+    def set_blank_placeholder(self, width: int, height: int) -> None:
+        """Grey stand-in for an empty side of a book/facing spread."""
+        self.pdf_page = None
+        w, h = max(1, width), max(1, height)
+        img = QImage(w, h, QImage.Format.Format_RGB888)
+        img.fill(QColor(235, 235, 235))
+        self.set_page_image(img, 1.0, (0.0, 0.0), [], page_bounds=(0.0, 0.0, float(w), float(h)))
 
     def set_filter_region(self, region: BBox | None) -> None:
         """Show or hide the persistent filter rectangle (PDF coordinates)."""
@@ -269,7 +300,8 @@ class _PageCanvas(QLabel):
             return super().mousePressEvent(event)
         pt = event.position().toPoint()
         if self.pick_mode == PickMode.STYLE:
-            self.clicked_pdf.emit(*self._to_pdf(pt))
+            if self.pdf_page is not None:
+                self.clicked_pdf.emit(self.pdf_page, *self._to_pdf(pt))
             return super().mousePressEvent(event)
         handle = self._hover_handle(pt)
         if handle is not None and self._filter_region is not None:
@@ -322,8 +354,9 @@ class _PageCanvas(QLabel):
 
 class PageView(QWidget):
     style_picked = Signal(str, float, int)
-    region_picked = Signal(object)  # committed create / edit
-    region_adjusted = Signal(object)  # live edit while dragging
+    # Committed / live region: (bbox, side "left"|"right"|"both", layout value)
+    region_picked = Signal(object, str, str)
+    region_adjusted = Signal(object, str, str)
     page_changed = Signal(int)
 
     def __init__(self, parent=None):
@@ -336,8 +369,10 @@ class PageView(QWidget):
         self._offset = 0
         self._zoom_mode = ZoomMode.FIT_PAGE
         self._custom_zoom = 1.25
+        self._layout = PageLayout.BOOK
         self._continuous = True
         self._focus: BBox | None = None
+        self._focus_page: int | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -348,6 +383,21 @@ class PageView(QWidget):
         self.page_spin.valueChanged.connect(self._on_page_spin)
         bar.addWidget(QLabel("页"))
         bar.addWidget(self.page_spin)
+
+        self.layout_combo = QComboBox()
+        for label, mode in (
+            ("书籍", PageLayout.BOOK),
+            ("对页", PageLayout.FACING),
+            ("单页", PageLayout.SINGLE),
+        ):
+            self.layout_combo.addItem(label, mode.value)
+        self.layout_combo.setCurrentIndex(0)
+        self.layout_combo.setToolTip(
+            "书籍：左双码、右单码（第 1 页单独在右）；对页：1|2、3|4…；单页：一次一页。"
+        )
+        self.layout_combo.currentIndexChanged.connect(self._on_layout_combo)
+        bar.addWidget(QLabel("布局"))
+        bar.addWidget(self.layout_combo)
 
         self.zoom_combo = QComboBox()
         for label, mode in (
@@ -372,8 +422,8 @@ class PageView(QWidget):
         self.btn_region.setText("框选坐标")
         self.btn_region.setCheckable(True)
         self.btn_region.setToolTip(
-            "拖出矩形作为坐标过滤。完成后矩形保留在页面上，可拖动手柄或边框调整，"
-            "并与左侧「坐标过滤」数值联动。"
+            "拖出矩形作为坐标过滤。单页：对全部页有效；书籍/对页：只写入本侧，"
+            "对侧需另行框选。完成后可拖动手柄调整，并与左侧「坐标过滤」联动。"
         )
         self.btn_region.toggled.connect(self._toggle_region)
         bar.addWidget(self.btn_region)
@@ -384,11 +434,34 @@ class PageView(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.canvas = _PageCanvas()
-        self.canvas.clicked_pdf.connect(self._on_click)
-        self.canvas.region_committed.connect(self._on_region_committed)
-        self.canvas.region_adjusted.connect(self.region_adjusted.emit)
-        self.scroll.setWidget(self.canvas)
+
+        self._spread_host = QWidget()
+        spread_l = QHBoxLayout(self._spread_host)
+        spread_l.setContentsMargins(0, 0, 0, 0)
+        spread_l.setSpacing(_SPREAD_GAP_PX)
+        spread_l.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+
+        self.canvas_left = _PageCanvas()
+        self.canvas_right = _PageCanvas()
+        # Alias kept for callers that sync the primary canvas (region overlay, etc.).
+        self.canvas = self.canvas_right
+        self.canvas_left.clicked_pdf.connect(self._on_click)
+        self.canvas_right.clicked_pdf.connect(self._on_click)
+        self.canvas_left.region_committed.connect(
+            lambda r: self._on_region_committed(r, "left")
+        )
+        self.canvas_right.region_committed.connect(
+            lambda r: self._on_region_committed(r, "right")
+        )
+        self.canvas_left.region_adjusted.connect(
+            lambda r: self._on_region_adjusted(r, "left")
+        )
+        self.canvas_right.region_adjusted.connect(
+            lambda r: self._on_region_adjusted(r, "right")
+        )
+        spread_l.addWidget(self.canvas_left)
+        spread_l.addWidget(self.canvas_right)
+        self.scroll.setWidget(self._spread_host)
         self.scroll.viewport().installEventFilter(self)
 
         self._empty_hint = QLabel(
@@ -409,27 +482,62 @@ class PageView(QWidget):
         self._install_shortcuts()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
+    def _canvases(self) -> tuple[_PageCanvas, ...]:
+        if self._layout == PageLayout.SINGLE:
+            return (self.canvas_right,)
+        return (self.canvas_left, self.canvas_right)
+
     def set_filter_region(self, region: BBox | None) -> None:
-        """Keep the page overlay in sync with the search-panel coordinate filter."""
-        self.canvas.set_filter_region(region)
+        """Backward-compat: paint the same region on every visible canvas."""
+        self.set_filter_regions(region, region)
+
+    def set_filter_regions(
+        self,
+        left: BBox | None,
+        right: BBox | None,
+        *,
+        global_region: bool = False,
+    ) -> None:
+        """Sync overlays: global uses one box on all pages; otherwise per side."""
+        if global_region:
+            box = left or right
+            self.canvas_left.set_filter_region(box)
+            self.canvas_right.set_filter_region(box)
+            return
+        self.canvas_left.set_filter_region(left)
+        self.canvas_right.set_filter_region(right)
+
+    def _pick_side(self, canvas_side: str) -> str:
+        if self._layout == PageLayout.SINGLE:
+            return "both"
+        return canvas_side
 
     def eventFilter(self, watched, event):  # noqa: N802
         """Allow region create to start on empty viewport margins (outside page)."""
-        if watched is self.scroll.viewport() and self.canvas.pick_mode == PickMode.REGION:
+        if watched is self.scroll.viewport() and self.canvas_right.pick_mode == PickMode.REGION:
             if (
                 event.type() == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.LeftButton
             ):
-                local = self.canvas.mapFrom(
-                    self.scroll.viewport(), event.position().toPoint()
-                )
-                handle = self.canvas._hover_handle(local)
-                if handle is not None and self.canvas.filter_region() is not None:
-                    self.canvas._begin_region_edit(local, handle)
+                vp_pt = event.position().toPoint()
+                target = self._canvas_at_viewport(vp_pt) or self.canvas_right
+                local = target.mapFrom(self.scroll.viewport(), vp_pt)
+                handle = target._hover_handle(local)
+                if handle is not None and target.filter_region() is not None:
+                    target._begin_region_edit(local, handle)
                 else:
-                    self.canvas.begin_region_create(local)
+                    target.begin_region_create(local)
                 return True
         return super().eventFilter(watched, event)
+
+    def _canvas_at_viewport(self, vp_pt: QPoint) -> _PageCanvas | None:
+        for c in self._canvases():
+            if not c.isVisible():
+                continue
+            local = c.mapFrom(self.scroll.viewport(), vp_pt)
+            if c.rect().contains(local):
+                return c
+        return None
 
     def _install_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+0"), self, lambda: self._set_zoom(ZoomMode.FIT_PAGE))
@@ -442,8 +550,11 @@ class PageView(QWidget):
         QShortcut(QKeySequence("Ctrl+-"), self, self._zoom_out)
         QShortcut(QKeySequence("z"), self, self._cycle_zoom)
         QShortcut(QKeySequence("c"), self, self._toggle_continuous)
-        QShortcut(QKeySequence(Qt.Key.Key_PageDown), self, lambda: self.goto_page(self._page + 1))
-        QShortcut(QKeySequence(Qt.Key.Key_PageUp), self, lambda: self.goto_page(self._page - 1))
+        QShortcut(QKeySequence("Ctrl+6"), self, lambda: self._set_layout(PageLayout.SINGLE))
+        QShortcut(QKeySequence("Ctrl+7"), self, lambda: self._set_layout(PageLayout.FACING))
+        QShortcut(QKeySequence("Ctrl+8"), self, lambda: self._set_layout(PageLayout.BOOK))
+        QShortcut(QKeySequence(Qt.Key.Key_PageDown), self, self._page_down)
+        QShortcut(QKeySequence(Qt.Key.Key_PageUp), self, self._page_up)
 
     def set_session(
         self, session: PdfRenderSession | None, index: DocumentIndex | None = None
@@ -458,12 +569,14 @@ class PageView(QWidget):
         else:
             self._stack.setCurrentWidget(self._empty_hint)
             self._set_chrome_enabled(False)
-            self.canvas.set_page_image(QImage(), 1.0)
+            self.canvas_left.clear_page()
+            self.canvas_right.clear_page()
             self.status.setText("")
 
     def _set_chrome_enabled(self, on: bool) -> None:
         for w in (
             self.page_spin,
+            self.layout_combo,
             self.zoom_combo,
             self.btn_style,
             self.btn_region,
@@ -476,7 +589,7 @@ class PageView(QWidget):
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(to_display_page(self._page, offset))
         self.page_spin.blockSignals(False)
-        self._update_status()
+        self._render()
 
     def set_hits(self, hits: list[Hit]) -> None:
         self._hits = hits
@@ -488,13 +601,14 @@ class PageView(QWidget):
         pdf_page = max(0, min(self._session.page_count - 1, pdf_page))
         self._page = pdf_page
         self._focus = focus_bbox
+        self._focus_page = pdf_page if focus_bbox is not None else None
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(to_display_page(pdf_page, self._offset))
         self.page_spin.blockSignals(False)
         self._render()
         self.page_changed.emit(pdf_page)
         if focus_bbox:
-            self._scroll_to(focus_bbox)
+            self._scroll_to(pdf_page, focus_bbox)
 
     def goto_hit(self, hit: Hit) -> None:
         self.goto_page(hit.page, focus_bbox=hit.bbox)
@@ -509,6 +623,21 @@ class PageView(QWidget):
 
     def _on_page_spin(self, display: int) -> None:
         self.goto_page(to_pdf_page(display, self._offset))
+
+    def _on_layout_combo(self, *_args) -> None:
+        self._layout = PageLayout(self.layout_combo.currentData())
+        self.canvas_left.setVisible(self._layout != PageLayout.SINGLE)
+        self._render()
+
+    def _set_layout(self, layout: PageLayout) -> None:
+        self._layout = layout
+        idx = self.layout_combo.findData(layout.value)
+        if idx >= 0:
+            self.layout_combo.blockSignals(True)
+            self.layout_combo.setCurrentIndex(idx)
+            self.layout_combo.blockSignals(False)
+        self.canvas_left.setVisible(layout != PageLayout.SINGLE)
+        self._render()
 
     def _on_zoom_combo(self, *_args) -> None:
         self._zoom_mode = ZoomMode(self.zoom_combo.currentData())
@@ -547,6 +676,15 @@ class PageView(QWidget):
         self._continuous = not self._continuous
         self._update_status()
 
+    def _page_step(self) -> int:
+        return 1 if self._layout == PageLayout.SINGLE else 2
+
+    def _page_down(self) -> None:
+        self.goto_page(self._page + self._page_step())
+
+    def _page_up(self) -> None:
+        self.goto_page(self._page - self._page_step())
+
     def _viewport_size(self) -> tuple[int, int]:
         s = self.scroll.viewport().size()
         return max(100, s.width() - 16), max(100, s.height() - 16)
@@ -566,89 +704,203 @@ class PageView(QWidget):
             return (r.x0, r.y0, r.x1, r.y1)
         return None
 
+    def _display_to_pdf(self, display: int | None) -> int | None:
+        if display is None or not self._session:
+            return None
+        pdf = to_pdf_page(display, self._offset)
+        if 0 <= pdf < self._session.page_count:
+            return pdf
+        return None
+
+    def _spread_display(self) -> tuple[int | None, int | None]:
+        d = to_display_page(self._page, self._offset)
+        if self._layout == PageLayout.SINGLE:
+            return (None, d)
+        if self._layout == PageLayout.BOOK:
+            return book_spread(d)
+        return facing_spread(d)
+
+    def _spread_pdf_pages(self) -> tuple[int | None, int | None]:
+        left_d, right_d = self._spread_display()
+        if self._layout == PageLayout.SINGLE:
+            return (None, self._page)
+        return self._display_to_pdf(left_d), self._display_to_pdf(right_d)
+
+    def _spread_size_pts(self) -> tuple[float, float]:
+        """Combined width × max height in PDF points for the visible spread."""
+        if not self._session:
+            return 1.0, 1.0
+        left_pdf, right_pdf = self._spread_pdf_pages()
+        pages = [p for p in (left_pdf, right_pdf) if p is not None]
+        if not pages:
+            return 1.0, 1.0
+        widths = [self._session.page_rect(p).width for p in pages]
+        heights = [self._session.page_rect(p).height for p in pages]
+        max_h = max(heights)
+        # Book cover (empty left): reserve a full page width so layout matches 左双右单.
+        if self._layout == PageLayout.BOOK and left_pdf is None and right_pdf is not None:
+            return 2.0 * widths[0], max_h
+        if self._layout == PageLayout.FACING and (left_pdf is None or right_pdf is None):
+            # One side missing (out of range): still size like a pair when possible.
+            w = widths[0]
+            return 2.0 * w, max_h
+        if self._layout == PageLayout.SINGLE:
+            return widths[0], heights[0]
+        return sum(widths), max_h
+
     def _effective_zoom(self) -> float:
         if not self._session:
             return 1.0
-        rect = self._session.page_rect(self._page)
-        vw, vh = self._viewport_size()
         m = self._zoom_mode
         if m == ZoomMode.ACTUAL:
             return 1.0
         if m == ZoomMode.CUSTOM:
             return self._custom_zoom
+        vw, vh = self._viewport_size()
+        gap = 0.0 if self._layout == PageLayout.SINGLE else float(_SPREAD_GAP_PX)
+        total_w, total_h = self._spread_size_pts()
         if m == ZoomMode.FIT_WIDTH:
-            return vw / max(1.0, rect.width)
+            return max(0.01, (vw - gap) / max(1.0, total_w))
         if m == ZoomMode.FIT_PAGE:
-            return min(vw / max(1.0, rect.width), vh / max(1.0, rect.height))
-        cb = self._content_bbox(self._page)
-        if not cb:
-            return min(vw / max(1.0, rect.width), vh / max(1.0, rect.height))
-        return min(vw / max(1.0, cb[2] - cb[0]), vh / max(1.0, cb[3] - cb[1]))
+            return min(
+                max(0.01, (vw - gap) / max(1.0, total_w)),
+                max(0.01, vh / max(1.0, total_h)),
+            )
+        # FIT_CONTENT: use content boxes of visible pages
+        left_pdf, right_pdf = self._spread_pdf_pages()
+        boxes = []
+        for p in (left_pdf, right_pdf):
+            if p is not None:
+                cb = self._content_bbox(p)
+                if cb:
+                    boxes.append(cb)
+        if not boxes:
+            return min(
+                max(0.01, (vw - gap) / max(1.0, total_w)),
+                max(0.01, vh / max(1.0, total_h)),
+            )
+        cw = sum(b[2] - b[0] for b in boxes)
+        if self._layout == PageLayout.BOOK and left_pdf is None and len(boxes) == 1:
+            cw = 2.0 * (boxes[0][2] - boxes[0][0])
+        ch = max(b[3] - b[1] for b in boxes)
+        return min(
+            max(0.01, (vw - gap) / max(1.0, cw)),
+            max(0.01, vh / max(1.0, ch)),
+        )
 
-    def _highlights(self) -> list[BBox]:
-        boxes = [h.bbox for h in self._hits if h.page == self._page]
-        if self._focus:
+    def _highlights_for(self, pdf_page: int) -> list[BBox]:
+        boxes = [h.bbox for h in self._hits if h.page == pdf_page]
+        if self._focus and self._focus_page == pdf_page:
             boxes.append(self._focus)
         return boxes
+
+    def _fill_canvas(self, canvas: _PageCanvas, pdf_page: int | None, z: float) -> None:
+        if not self._session or pdf_page is None:
+            # Size blank from the sibling page when possible.
+            sibling = self._page
+            if self._session and 0 <= sibling < self._session.page_count:
+                r = self._session.page_rect(sibling)
+                canvas.set_blank_placeholder(max(1, int(r.width * z)), max(1, int(r.height * z)))
+            else:
+                canvas.clear_page()
+            return
+        img = self._session.render_page(pdf_page, z)
+        rect = self._session.page_rect(pdf_page)
+        canvas.pdf_page = pdf_page
+        canvas.set_page_image(
+            img,
+            z,
+            (0.0, 0.0),
+            self._highlights_for(pdf_page),
+            page_bounds=(float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)),
+        )
 
     def _render(self) -> None:
         if not self._session:
             return
+        single = self._layout == PageLayout.SINGLE
+        self.canvas_left.setVisible(not single)
         z = self._effective_zoom()
-        img = self._session.render_page(self._page, z)
-        rect = self._session.page_rect(self._page)
-        self.canvas.set_page_image(
-            img,
-            z,
-            (0.0, 0.0),
-            self._highlights(),
-            page_bounds=(float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)),
-        )
+        left_pdf, right_pdf = self._spread_pdf_pages()
+        if single:
+            self.canvas_left.clear_page()
+            self._fill_canvas(self.canvas_right, right_pdf, z)
+        else:
+            # Book with empty left: still show grey placeholder.
+            if self._layout == PageLayout.BOOK and left_pdf is None:
+                self._fill_canvas(self.canvas_left, None, z)
+            else:
+                self._fill_canvas(self.canvas_left, left_pdf, z)
+            self._fill_canvas(self.canvas_right, right_pdf, z)
+        self._spread_host.adjustSize()
         self._update_status()
 
-    def _scroll_to(self, bbox: BBox) -> None:
+    def _scroll_to(self, pdf_page: int, bbox: BBox) -> None:
         z = self._effective_zoom()
-        cx = (bbox[0] + bbox[2]) / 2 * z
-        cy = (bbox[1] + bbox[3]) / 2 * z
+        target = self.canvas_right
+        if self.canvas_left.pdf_page == pdf_page:
+            target = self.canvas_left
+        elif self.canvas_right.pdf_page == pdf_page:
+            target = self.canvas_right
+        cx = target.x() + (bbox[0] + bbox[2]) / 2 * z
+        cy = target.y() + (bbox[1] + bbox[3]) / 2 * z
         vp = self.scroll.viewport().rect()
         self.scroll.ensureVisible(int(cx), int(cy), vp.width() // 3, vp.height() // 3)
+
+    def _layout_label(self) -> str:
+        return {"book": "书籍", "facing": "对页", "single": "单页"}.get(
+            self._layout.value, self._layout.value
+        )
 
     def _update_status(self) -> None:
         if not self._session:
             self.status.setText("")
             return
         d = to_display_page(self._page, self._offset)
-        cont = "连续" if self._continuous else "单页"
+        left_d, right_d = self._spread_display()
+        if self._layout == PageLayout.SINGLE:
+            spread = f"图书页 {d}"
+        else:
+            def _fmt(p: int | None) -> str:
+                return "—" if p is None else str(p)
+
+            spread = f"对开 {_fmt(left_d)}|{_fmt(right_d)}"
+        cont = "连续" if self._continuous else "分页"
         self.status.setText(
-            f"{cont} · 图书页 {d}（PDF {self._page + 1}/{self._session.page_count}）"
+            f"{self._layout_label()} · {cont} · {spread}"
+            f"（PDF {self._page + 1}/{self._session.page_count}）"
             f" · {self._zoom_mode.value} · {self._effective_zoom() * 100:.0f}%"
         )
+
+    def _set_pick_mode(self, mode: PickMode) -> None:
+        for c in (self.canvas_left, self.canvas_right):
+            c.pick_mode = mode
 
     def _toggle_style(self, on: bool) -> None:
         if on:
             self.btn_region.blockSignals(True)
             self.btn_region.setChecked(False)
             self.btn_region.blockSignals(False)
-            self.canvas.pick_mode = PickMode.STYLE
+            self._set_pick_mode(PickMode.STYLE)
         elif not self.btn_region.isChecked():
-            self.canvas.pick_mode = PickMode.NONE
+            self._set_pick_mode(PickMode.NONE)
 
     def _toggle_region(self, on: bool) -> None:
         if on:
             self.btn_style.blockSignals(True)
             self.btn_style.setChecked(False)
             self.btn_style.blockSignals(False)
-            self.canvas.pick_mode = PickMode.REGION
+            self._set_pick_mode(PickMode.REGION)
         elif not self.btn_style.isChecked():
-            self.canvas.pick_mode = PickMode.NONE
+            self._set_pick_mode(PickMode.NONE)
 
-    def _char_at(self, x: float, y: float) -> CharInfo | None:
+    def _char_at(self, pdf_page: int, x: float, y: float) -> CharInfo | None:
         if not self._index:
             return None
         best: CharInfo | None = None
         best_a = float("inf")
         for ch in self._index.chars:
-            if ch.page != self._page:
+            if ch.page != pdf_page:
                 continue
             x0, y0, x1, y1 = ch.bbox
             if x0 <= x <= x1 and y0 <= y <= y1:
@@ -657,23 +909,35 @@ class PageView(QWidget):
                     best_a, best = a, ch
         return best
 
-    def _on_click(self, x: float, y: float) -> None:
-        if self.canvas.pick_mode != PickMode.STYLE:
+    def _on_click(self, pdf_page: int, x: float, y: float) -> None:
+        if self.canvas_right.pick_mode != PickMode.STYLE:
             return
-        ch = self._char_at(x, y)
+        ch = self._char_at(pdf_page, x, y)
         if not ch:
             return
         self.style_picked.emit(strip_font_subset(ch.font), ch.size, ch.color)
         self.btn_style.setChecked(False)
-        self.canvas.pick_mode = PickMode.NONE
+        self._set_pick_mode(PickMode.NONE)
 
-    def _on_region_committed(self, region: object) -> None:
-        self.region_picked.emit(region)
+    def _on_region_adjusted(self, region: object, canvas_side: str) -> None:
+        self.region_adjusted.emit(region, self._pick_side(canvas_side), self._layout.value)
+
+    def _on_region_committed(self, region: object, canvas_side: str) -> None:
+        side = self._pick_side(canvas_side)
+        self.region_picked.emit(region, side, self._layout.value)
         # Leave the rectangle on the page; editing works without 框选坐标.
         self.btn_region.blockSignals(True)
         self.btn_region.setChecked(False)
         self.btn_region.blockSignals(False)
-        self.canvas.pick_mode = PickMode.NONE
+        self._set_pick_mode(PickMode.NONE)
+        if isinstance(region, tuple) and len(region) == 4:
+            box = region  # type: ignore[assignment]
+            if side == "both":
+                self.set_filter_regions(box, box, global_region=True)
+            elif side == "left":
+                self.canvas_left.set_filter_region(box)
+            else:
+                self.canvas_right.set_filter_region(box)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:

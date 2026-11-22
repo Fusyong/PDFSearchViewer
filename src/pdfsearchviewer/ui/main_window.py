@@ -1058,20 +1058,28 @@ class MainWindow(QMainWindow):
         self._refresh_presentation()
 
     def _sync_region_overlay(self) -> None:
+        from ..models import RegionScope
+
         style, _pf, _pt = self.search_panel.presentation_filters()
-        self.page_view.set_filter_region(style.region)
+        global_mode = style.region_scope == RegionScope.GLOBAL
+        self.page_view.set_filter_regions(
+            style.region_left or style.region,
+            style.region_right or style.region,
+            global_region=global_mode,
+        )
 
-    def _on_region_adjusted(self, region) -> None:
+    def _on_region_adjusted(self, region, side: str, layout: str) -> None:
         # Live drag: update spin boxes only; hit list waits for mouse release.
-        self.search_panel.apply_region(region, apply=False)
+        self.search_panel.apply_region(region, side=side, scope=layout, apply=False)
 
-    def _on_region_picked(self, region) -> None:
-        self.search_panel.apply_region(region, apply=True)
+    def _on_region_picked(self, region, side: str, layout: str) -> None:
+        self.search_panel.apply_region(region, side=side, scope=layout, apply=True)
         if not self.hits and self.search_panel.pattern.currentText().strip():
             self.run_search(self.search_panel.build_search_query())
         x0, y0, x1, y1 = region
+        side_label = {"both": "全部页", "left": "左页", "right": "右页"}.get(side, side)
         self.statusBar().showMessage(
-            f"已应用坐标过滤 ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
+            f"已应用坐标过滤·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
         )
 
     def _on_mark(self, hit_id: int, mark: str | None) -> None:

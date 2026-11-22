@@ -11,6 +11,7 @@ from .models import (
     DocumentIndex,
     Hit,
     NormalizeOptions,
+    RegionScope,
     SearchQuery,
     StyleFilter,
     strip_font_subset,
@@ -24,6 +25,7 @@ from .normalize import (
     rewrite_dot_for_soft_breaks,
     trim_pattern_whitespace,
 )
+from .page_numbers import page_spread_side, to_display_page
 from .regex_locale import expand_locale_escapes
 
 # Patterns like "." can match every character. Collecting and rendering
@@ -54,6 +56,35 @@ def _center_in_region(bbox: BBox, region: BBox) -> bool:
     cx = (bbox[0] + bbox[2]) / 2
     cy = (bbox[1] + bbox[3]) / 2
     return region[0] <= cx <= region[2] and region[1] <= cy <= region[3]
+
+
+def _normalized_side_regions(
+    style: StyleFilter,
+) -> tuple[RegionScope, BBox | None, BBox | None]:
+    """Resolve legacy ``region`` plus left/right into a single (scope, left, right)."""
+    left = style.region_left
+    right = style.region_right
+    if left is not None or right is not None:
+        return style.region_scope, left, right
+    if style.region is not None:
+        return RegionScope.GLOBAL, style.region, style.region
+    return style.region_scope, None, None
+
+
+def region_for_pdf_page(style: StyleFilter, pdf_page: int) -> BBox | None:
+    """Return the clip rectangle for *pdf_page*, or ``None`` if unconstrained.
+
+    When the style has no region filter at all, returns ``None``. When a side is
+    unset under BOOK/FACING, that side is also unconstrained (``None``).
+    """
+    scope, left, right = _normalized_side_regions(style)
+    if left is None and right is None:
+        return None
+    if scope == RegionScope.GLOBAL:
+        return left or right
+    display = to_display_page(pdf_page, style.page_offset)
+    side = page_spread_side(display, scope.value)
+    return left if side == "left" else right
 
 
 def _contiguous_char_runs(chars: Sequence[CharInfo]) -> list[list[CharInfo]]:
@@ -164,7 +195,7 @@ def refine_hit_for_presentation(
 ) -> Hit | None:
     """Return the hit as shown under filters, or ``None`` if it is rejected.
 
-    May return a region-clipped copy when *chars* and ``style.region`` are set.
+    May return a region-clipped copy when *chars* and a page region are set.
     """
     if page_from is not None and hit.page < page_from:
         return None
@@ -173,20 +204,26 @@ def refine_hit_for_presentation(
 
     working = hit
     style_rest = style
-    if style.region is not None:
-        if chars is not None:
-            clipped = clip_hit_to_region(
-                hit, chars, style.region, normalize=normalize
-            )
-            if clipped is None:
-                return None
-            working = clipped
-            style_rest = replace(style, region=None)
-        else:
-            # Fallback without char geometry: union-bbox center must lie inside.
-            if not _center_in_region(hit.bbox, style.region):
-                return None
-            style_rest = replace(style, region=None)
+    if style.has_region_filter():
+        page_region = region_for_pdf_page(style, hit.page)
+        if page_region is not None:
+            if chars is not None:
+                clipped = clip_hit_to_region(
+                    hit, chars, page_region, normalize=normalize
+                )
+                if clipped is None:
+                    return None
+                working = clipped
+            else:
+                # Fallback without char geometry: union-bbox center must lie inside.
+                if not _center_in_region(hit.bbox, page_region):
+                    return None
+        style_rest = replace(
+            style,
+            region=None,
+            region_left=None,
+            region_right=None,
+        )
 
     if style_rest.is_empty():
         return working

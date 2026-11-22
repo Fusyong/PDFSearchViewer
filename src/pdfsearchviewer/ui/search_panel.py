@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -24,7 +25,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..checks import CheckParams
-from ..models import BBox, NormalizeOptions, SearchQuery, StyleFilter, StyleMatchMode
+from ..models import (
+    BBox,
+    NormalizeOptions,
+    RegionScope,
+    SearchQuery,
+    StyleFilter,
+    StyleMatchMode,
+)
 from ..normalize import color_to_hex, parse_hex_color
 from ..page_numbers import to_display_page, to_pdf_page
 from ..recent_searches import RecentSearches, default_recent_path
@@ -165,23 +173,51 @@ class SearchPanel(QWidget):
         form.addRow("匹配方式", self.match_mode)
 
         region_box = QGroupBox("坐标过滤")
-        region_form = QFormLayout(region_box)
+        region_outer = QVBoxLayout(region_box)
         self.use_region = QCheckBox("启用坐标过滤")
-        self.region_x0 = QDoubleSpinBox()
-        self.region_y0 = QDoubleSpinBox()
-        self.region_x1 = QDoubleSpinBox()
-        self.region_y1 = QDoubleSpinBox()
-        for sp in (self.region_x0, self.region_y0, self.region_x1, self.region_y1):
+        self.use_region.setToolTip(
+            "单页浏览框选：坐标对全部页有效（左右栏同步）。"
+            "书籍/对页框选：只写入本侧；对侧需另行框选。"
+        )
+        self._region_scope = RegionScope.GLOBAL
+        self.region_left_x0 = QDoubleSpinBox()
+        self.region_left_y0 = QDoubleSpinBox()
+        self.region_left_x1 = QDoubleSpinBox()
+        self.region_left_y1 = QDoubleSpinBox()
+        self.region_right_x0 = QDoubleSpinBox()
+        self.region_right_y0 = QDoubleSpinBox()
+        self.region_right_x1 = QDoubleSpinBox()
+        self.region_right_y1 = QDoubleSpinBox()
+        # Aliases for older call sites / tests that still use region_x0…
+        self.region_x0 = self.region_left_x0
+        self.region_y0 = self.region_left_y0
+        self.region_x1 = self.region_left_x1
+        self.region_y1 = self.region_left_y1
+        self._region_spins = (
+            self.region_left_x0,
+            self.region_left_y0,
+            self.region_left_x1,
+            self.region_left_y1,
+            self.region_right_x0,
+            self.region_right_y0,
+            self.region_right_x1,
+            self.region_right_y1,
+        )
+        for sp in self._region_spins:
             sp.setRange(-10000, 10000)
             sp.setDecimals(2)
             sp.setSingleStep(1.0)
             sp.setEnabled(False)
         self.use_region.toggled.connect(self._on_region_toggled)
-        region_form.addRow(self.use_region)
-        region_form.addRow("x0", self.region_x0)
-        region_form.addRow("y0", self.region_y0)
-        region_form.addRow("x1", self.region_x1)
-        region_form.addRow("y1", self.region_y1)
+        region_outer.addWidget(self.use_region)
+        region_grid = QGridLayout()
+        region_grid.addWidget(QLabel("左页"), 0, 1)
+        region_grid.addWidget(QLabel("右页"), 0, 2)
+        for row, axis in enumerate(("x0", "y0", "x1", "y1"), start=1):
+            region_grid.addWidget(QLabel(axis), row, 0)
+            region_grid.addWidget(getattr(self, f"region_left_{axis}"), row, 1)
+            region_grid.addWidget(getattr(self, f"region_right_{axis}"), row, 2)
+        region_outer.addLayout(region_grid)
 
         page_box = QGroupBox("页码")
         page_form = QFormLayout(page_box)
@@ -265,10 +301,7 @@ class SearchPanel(QWidget):
         for w in (
             self.size_min,
             self.size_max,
-            self.region_x0,
-            self.region_y0,
-            self.region_x1,
-            self.region_y1,
+            *self._region_spins,
             self.page_from,
             self.page_to,
         ):
@@ -317,29 +350,62 @@ class SearchPanel(QWidget):
             w.setEnabled(checked)
 
     def _on_region_toggled(self, checked: bool) -> None:
-        for sp in (self.region_x0, self.region_y0, self.region_x1, self.region_y1):
+        for sp in self._region_spins:
             sp.setEnabled(checked)
 
-    def apply_region(self, region: BBox, *, apply: bool = False) -> None:
-        """Fill region filter from a picked PDF-coordinate box."""
+    def region_scope(self) -> RegionScope:
+        return self._region_scope
+
+    def set_region_scope(self, scope: RegionScope) -> None:
+        self._region_scope = scope
+
+    def _write_side_spins(self, side: str, box: BBox) -> None:
+        x0, y0, x1, y1 = box
+        prefix = "region_left_" if side == "left" else "region_right_"
+        for axis, val in (("x0", x0), ("y0", y0), ("x1", x1), ("y1", y1)):
+            sp = getattr(self, prefix + axis)
+            sp.blockSignals(True)
+            sp.setValue(val)
+            sp.blockSignals(False)
+
+    def apply_region(
+        self,
+        region: BBox,
+        *,
+        side: str = "both",
+        scope: RegionScope | str | None = None,
+        apply: bool = False,
+    ) -> None:
+        """Fill region filter from a picked PDF-coordinate box.
+
+        *side*: ``\"left\"`` / ``\"right\"`` / ``\"both\"`` (single-page → all pages).
+        """
         x0, y0, x1, y1 = region
         if x0 > x1:
             x0, x1 = x1, x0
         if y0 > y1:
             y0, y1 = y1, y0
+        box = (x0, y0, x1, y1)
+        if scope is not None:
+            if isinstance(scope, RegionScope):
+                self._region_scope = scope
+            elif scope == "single":
+                self._region_scope = RegionScope.GLOBAL
+            else:
+                try:
+                    self._region_scope = RegionScope(scope)
+                except ValueError:
+                    self._region_scope = RegionScope.GLOBAL
+        elif side == "both":
+            self._region_scope = RegionScope.GLOBAL
         self.use_region.blockSignals(True)
         self.use_region.setChecked(True)
         self.use_region.blockSignals(False)
         self._on_region_toggled(True)
-        for sp, val in (
-            (self.region_x0, x0),
-            (self.region_y0, y0),
-            (self.region_x1, x1),
-            (self.region_y1, y1),
-        ):
-            sp.blockSignals(True)
-            sp.setValue(val)
-            sp.blockSignals(False)
+        if side in ("both", "left"):
+            self._write_side_spins("left", box)
+        if side in ("both", "right"):
+            self._write_side_spins("right", box)
         if apply:
             self.filters_changed.emit()
 
@@ -374,13 +440,12 @@ class SearchPanel(QWidget):
         if apply:
             self.filters_changed.emit()
 
-    def _read_region(self) -> BBox | None:
-        if not self.use_region.isChecked():
-            return None
-        x0 = self.region_x0.value()
-        y0 = self.region_y0.value()
-        x1 = self.region_x1.value()
-        y1 = self.region_y1.value()
+    def _read_side_region(self, side: str) -> BBox | None:
+        prefix = "region_left_" if side == "left" else "region_right_"
+        x0 = getattr(self, prefix + "x0").value()
+        y0 = getattr(self, prefix + "y0").value()
+        x1 = getattr(self, prefix + "x1").value()
+        y1 = getattr(self, prefix + "y1").value()
         if x0 > x1:
             x0, x1 = x1, x0
         if y0 > y1:
@@ -388,6 +453,16 @@ class SearchPanel(QWidget):
         if abs(x1 - x0) < 1e-6 and abs(y1 - y0) < 1e-6:
             return None
         return (x0, y0, x1, y1)
+
+    def _read_region(self) -> BBox | None:
+        """Legacy single-region read (left side, or global when both equal)."""
+        if not self.use_region.isChecked():
+            return None
+        left = self._read_side_region("left")
+        right = self._read_side_region("right")
+        if self._region_scope == RegionScope.GLOBAL:
+            return left or right
+        return left
 
     def apply_check(self, params: CheckParams) -> None:
         """Copy a check onto the panel. Page offset stays with the open book.
@@ -411,10 +486,7 @@ class SearchPanel(QWidget):
             self.color_edit,
             self.match_mode,
             self.use_region,
-            self.region_x0,
-            self.region_y0,
-            self.region_x1,
-            self.region_y1,
+            *self._region_spins,
             self.use_page_range,
             self.page_from,
             self.page_to,
@@ -444,10 +516,18 @@ class SearchPanel(QWidget):
             self.match_mode.setCurrentIndex(mode_index if mode_index >= 0 else 0)
             self.use_region.setChecked(params.use_region)
             self._on_region_toggled(params.use_region)
-            self.region_x0.setValue(params.region_x0)
-            self.region_y0.setValue(params.region_y0)
-            self.region_x1.setValue(params.region_x1)
-            self.region_y1.setValue(params.region_y1)
+            try:
+                self._region_scope = RegionScope(params.region_scope)
+            except ValueError:
+                self._region_scope = RegionScope.GLOBAL
+            self.region_left_x0.setValue(params.region_left_x0)
+            self.region_left_y0.setValue(params.region_left_y0)
+            self.region_left_x1.setValue(params.region_left_x1)
+            self.region_left_y1.setValue(params.region_left_y1)
+            self.region_right_x0.setValue(params.region_right_x0)
+            self.region_right_y0.setValue(params.region_right_y0)
+            self.region_right_x1.setValue(params.region_right_x1)
+            self.region_right_y1.setValue(params.region_right_y1)
             if params.use_page_range:
                 self.page_from.setValue(params.page_from)
                 self.page_to.setValue(params.page_to)
@@ -500,12 +580,29 @@ class SearchPanel(QWidget):
             page_from = max(0, page_from)
             page_to = max(0, page_to)
 
+        left = right = None
+        scope = self._region_scope
+        if self.use_region.isChecked():
+            left = self._read_side_region("left")
+            right = self._read_side_region("right")
+        # Legacy ``region`` mirrors GLOBAL so older callers / sessions keep working.
+        legacy = None
+        if scope == RegionScope.GLOBAL and (left is not None or right is not None):
+            legacy = left or right
+            if left is None:
+                left = legacy
+            if right is None:
+                right = legacy
         style = StyleFilter(
             fonts=fonts,
             size_min=size_min,
             size_max=size_max,
             colors=colors,
-            region=self._read_region(),
+            region=legacy,
+            region_left=left,
+            region_right=right,
+            region_scope=scope,
+            page_offset=offset,
             match_mode=match_mode,
         )
         return style, page_from, page_to
