@@ -12,6 +12,9 @@ _FULLWIDTH_DIGIT_TRANS = str.maketrans(
 
 _DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\-]+")
 
+# Soft wrap placeholder: matched by ``.``; stripped when folding for literal search.
+SOFT_BREAK_MARK = "\u200b"
+
 
 def is_whitespace_char(ch: str) -> bool:
     if not ch:
@@ -21,12 +24,20 @@ def is_whitespace_char(ch: str) -> bool:
     return ch.isspace()
 
 
+def is_space_char(ch: str) -> bool:
+    """Space-like whitespace for「忽略空白」, excluding newlines / carriage returns."""
+    if ch in "\n\r":
+        return False
+    return is_whitespace_char(ch)
+
+
 def apply_char_rules(ch: str, options: NormalizeOptions) -> str | None:
     """
     Transform a single character under normalize options.
-    Returns None if the character should be dropped (e.g. whitespace when「忽略空白」).
+    Returns None if the character should be dropped (e.g. space when「忽略空白」).
+    Newlines are handled in build_normalized_stream, not here.
     """
-    if options.strip_whitespace and is_whitespace_char(ch):
+    if options.strip_whitespace and is_space_char(ch):
         return None
     out = ch
     if options.unify_digits:
@@ -37,8 +48,110 @@ def apply_char_rules(ch: str, options: NormalizeOptions) -> str | None:
 
 
 def trim_pattern_whitespace(pattern: str) -> str:
-    """Remove whitespace from the search string when「忽略空白」is on."""
-    return "".join(ch for ch in pattern if not is_whitespace_char(ch))
+    """Remove space-like characters from the search string when「忽略空白」is on."""
+    return "".join(ch for ch in pattern if not is_space_char(ch))
+
+
+def fold_soft_break_marks(
+    text: str, norm_to_stream: list[int]
+) -> tuple[str, list[int]]:
+    """Drop soft-wrap placeholders so adjacent characters join for literal search."""
+    out_chars: list[str] = []
+    out_map: list[int] = []
+    for ch, stream_i in zip(text, norm_to_stream):
+        if ch == SOFT_BREAK_MARK:
+            continue
+        out_chars.append(ch)
+        out_map.append(stream_i)
+    return "".join(out_chars), out_map
+
+
+# One real character, allowing soft-wrap marks before it. Does not match
+# page barriers (``\n``) or count a soft-wrap mark alone as ``.``.
+_DOT_REAL_CHAR = f"(?:{SOFT_BREAK_MARK}*[^{SOFT_BREAK_MARK}\n])"
+
+
+def _take_quantifier(pattern: str, i: int) -> tuple[str, int]:
+    """Return (quantifier text including optional non-greedy ?, new index)."""
+    if i >= len(pattern):
+        return "", i
+    ch = pattern[i]
+    if ch in "*+?":
+        i += 1
+        if i < len(pattern) and pattern[i] == "?":
+            return ch + "?", i + 1
+        return ch, i
+    if ch == "{":
+        j = i + 1
+        while j < len(pattern) and pattern[j] != "}":
+            j += 1
+        if j < len(pattern):
+            quant = pattern[i : j + 1]
+            j += 1
+            if j < len(pattern) and pattern[j] == "?":
+                return quant + "?", j + 1
+            return quant, j
+    return "", i
+
+
+def _rewrite_unescaped_dots(pattern: str, *, replace: bool) -> tuple[str, bool]:
+    """Walk ``pattern``; optionally replace metacharacter ``.`` outside classes."""
+    out: list[str] = []
+    found = False
+    i = 0
+    in_class = False
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            # Keep the escape and the next character (if any) verbatim.
+            out.append(ch)
+            i += 1
+            if i < len(pattern):
+                out.append(pattern[i])
+                i += 1
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "." and not in_class:
+            found = True
+            i += 1
+            if not replace:
+                out.append(ch)
+                continue
+            quant, i = _take_quantifier(pattern, i)
+            if quant:
+                # Allow trailing soft marks so ``.*`` can bridge a wrap-only gap.
+                out.append(f"(?:{_DOT_REAL_CHAR}){quant}{SOFT_BREAK_MARK}*")
+            else:
+                out.append(_DOT_REAL_CHAR)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), found
+
+
+def regex_has_unescaped_dot(pattern: str) -> bool:
+    """True if ``pattern`` has a ``.`` metacharacter outside a character class."""
+    return _rewrite_unescaped_dots(pattern, replace=False)[1]
+
+
+def rewrite_dot_for_soft_breaks(pattern: str) -> str:
+    """Make ``.`` require a real character; soft-wrap marks alone do not count.
+
+    Soft wraps are stored as ``SOFT_BREAK_MARK``. A bare ``.`` would otherwise
+    match that mark alone, so patterns like ``假.`` report hits that are only
+    「假」. Quantified forms (``.*`` / ``.+``) also absorb trailing marks so a
+    wrap-only gap can still be crossed with ``.*``.
+    """
+    return _rewrite_unescaped_dots(pattern, replace=True)[0]
 
 
 def build_normalized_stream(
@@ -49,14 +162,17 @@ def build_normalized_stream(
     """
     Build a searchable string from raw_text under options.
     Returns (normalized_text, map_from_norm_index_to_stream_index).
-    stream_map entries of -1 (inserted newlines) are treated as whitespace.
+    stream_map entries of -1 (inserted newlines) are treated as newline chars.
 
-    strip_whitespace (忽略空白): drop all whitespace on the page-text side
-    (the search pattern is stripped the same way via trim_pattern_whitespace).
+    strip_whitespace (忽略空白): drop spaces / tabs / ideographic space, not ``\\n``.
 
-    collapse_single_newlines: drop a lone ``\\n`` (soft line wrap) so patterns can
-    span one line break; keep a single ``\\n`` for runs of two or more (blank line /
-    paragraph / page barrier) so ``.`` and ``$`` still stop there.
+    collapse_single_newlines (忽略单个换行): turn a lone ``\\n`` into
+    ``SOFT_BREAK_MARK`` so ``.`` / ``.+`` / ``.*`` can still consume the gap;
+    keep one real ``\\n`` for ``\\n\\n+`` (page / blank-line barrier) unless
+    ignore_page_breaks is on. Literal searches fold the mark away in ``search``.
+
+    ignore_page_breaks (忽略换页符): drop ``\\n\\n+`` barriers so matches can
+    cross pages. Default off.
     """
     if not options.any_enabled():
         return raw_text, list(range(len(raw_text)))
@@ -65,22 +181,32 @@ def build_normalized_stream(
     norm_to_stream: list[int] = []
     i = 0
     n = len(raw_text)
+    fold_newlines = options.collapse_single_newlines or options.ignore_page_breaks
 
     while i < n:
         ch = raw_text[i]
 
-        if options.collapse_single_newlines and ch == "\n" and not options.strip_whitespace:
+        if fold_newlines and ch == "\n":
             j = i + 1
             while j < n and raw_text[j] == "\n":
                 j += 1
-            if j - i >= 2:
+            run = j - i
+            if run >= 2:
+                if not options.ignore_page_breaks:
+                    norm_chars.append("\n")
+                    norm_to_stream.append(i)
+            elif options.collapse_single_newlines:
+                # Soft wrap: keep a placeholder so ``.+`` can match across it.
+                norm_chars.append(SOFT_BREAK_MARK)
+                norm_to_stream.append(i)
+            else:
                 norm_chars.append("\n")
                 norm_to_stream.append(i)
             i = j
             continue
 
         if stream_map[i] < 0:
-            if options.strip_whitespace:
+            if options.strip_whitespace and is_space_char(ch):
                 i += 1
                 continue
             norm_chars.append(ch)
@@ -108,7 +234,9 @@ def normalize_display_text(text: str, options: NormalizeOptions) -> str:
     if not options.any_enabled():
         return text
     stream_map = list(range(len(text)))
-    out, _ = build_normalized_stream(text, stream_map, options)
+    out, mapping = build_normalized_stream(text, stream_map, options)
+    if options.collapse_single_newlines:
+        out, _ = fold_soft_break_marks(out, mapping)
     return out
 
 

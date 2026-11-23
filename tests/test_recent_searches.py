@@ -121,6 +121,7 @@ def test_search_options_default_on(qapp, tmp_path):
     assert query.dotall
     assert query.normalize.strip_whitespace
     assert query.normalize.collapse_single_newlines
+    assert not query.normalize.ignore_page_breaks
 
 
 def test_blank_search_is_not_stored(qapp, tmp_path):

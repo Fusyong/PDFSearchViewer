@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import csv
 import json
+from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -18,11 +21,13 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
     QStatusBar,
     QTabWidget,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -41,6 +46,15 @@ from ..batch import (
     summarize_batch,
 )
 from ..cache import IndexCache
+from ..checks import (
+    builtin_presets,
+    default_checks_dir,
+    export_user_checks as write_checks_bundle,
+    install_imported_checks,
+    load_checks_from_file,
+    load_user_checks,
+    path_for_name,
+)
 from ..indexer import file_fingerprint, index_pdf
 from ..models import (
     AlignMode,
@@ -55,27 +69,63 @@ from ..models import (
 from ..normalize import color_to_hex
 from ..page_numbers import to_display_page
 from ..renderer import PdfRenderSession
+from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
 from ..search_engine import filter_hits, search
+from .check_dialog import CheckDialog
 from .hit_detail_bar import HitDetailBar
 from .hit_grid import HitGrid
 from .page_view import PageView
 from .search_panel import SearchPanel
+from .settings_dialog import SettingsDialog
 from .stats_panel import StatsPanel
 
 
+class _ContentHeightScroll(QScrollArea):
+    """Scroll area whose preferred/minimum height follows the content widget.
+
+    Prevents a stretch sibling from squeezing the form and forcing a
+    scrollbar while leftover space still exists below.
+    """
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        child = self.widget()
+        if child is not None:
+            hint.setHeight(child.sizeHint().height() + 2 * self.frameWidth())
+        return hint
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        cache_path: str | Path | None = None,
+        checks_dir: str | Path | None = None,
+        prefs_path: str | Path | None = None,
+    ):
         super().__init__()
         self.setWindowTitle("PDFSearchViewer — 印前文字一致性检查")
         self.resize(1400, 900)
 
-        self.cache = IndexCache()
+        self._checks_dir_override = (
+            Path(checks_dir) if checks_dir is not None else None
+        )
+        self._prefs_path = (
+            Path(prefs_path) if prefs_path is not None else default_prefs_path()
+        )
+        self.prefs = load_prefs(self._prefs_path)
+        self.cache = IndexCache(cache_path)
         self.index: DocumentIndex | None = None
         self.hits: list[Hit] = []
         self.camera = CameraSettings()
         self.render_session: PdfRenderSession | None = None
         self.current_search_id: int | None = None
         self._hit_by_id: dict[int, Hit] = {}
+        # Presentation (region-clipped) hits keyed by hit_id for UI focus/tiles.
+        self._shown_by_id: dict[int, Hit] = {}
         self._batch_results: list[BatchLineResult] = []
         self._batch_lines: list[tuple[int, str]] = []
         self._batch_path: Path | None = None
@@ -89,28 +139,67 @@ class MainWindow(QMainWindow):
         self._render_timer.timeout.connect(self._flush_render_queue)
         self._pending_render_ids: list[int] = []
 
+    def _hit_limit(self) -> int:
+        return self.prefs.clamped().max_hits
+
+    def _raw_hit_limit(self) -> int:
+        return self.prefs.clamped().max_raw_hits()
+
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
 
-        # Left: search + sessions
+        # Left: search locks to content height (no scrollbar); sessions fill rest
         left = QWidget()
+        left.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         left_l = QVBoxLayout(left)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(4)
         self.search_panel = SearchPanel()
         self.search_panel.search_requested.connect(self.run_search)
-        self.search_panel.filters_changed.connect(self._refresh_presentation)
+        self.search_panel.filters_changed.connect(self._on_filters_changed)
         self.search_panel.page_offset.valueChanged.connect(self._on_page_offset_changed)
         self.search_panel.batch_open_requested.connect(self.open_batch)
         self.search_panel.batch_rerun_requested.connect(self._rerun_batch)
         self.search_panel.batch_filter_changed.connect(self._refresh_presentation)
         self.search_panel.batch_closed.connect(self._on_batch_closed)
-        left_l.addWidget(self.search_panel)
+        self._search_scroll = _ContentHeightScroll()
+        self._search_scroll.setWidgetResizable(True)
+        self._search_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._search_scroll.setAlignment(
+            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
+        )
+        self._search_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._search_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._search_scroll.setWidget(self.search_panel)
+        self._search_scroll.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        self.search_panel.installEventFilter(self)
+        left_l.addWidget(self._search_scroll, stretch=0)
         left_l.addWidget(QLabel("已保存会话"))
         self.session_list = QListWidget()
         self.session_list.itemDoubleClicked.connect(self._load_session)
+        row_h = max(18, self.session_list.fontMetrics().height() + 6)
+        self.session_list.setMinimumHeight(row_h * 5 + 8)
+        self.session_list.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.session_list.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
         left_l.addWidget(self.session_list, stretch=1)
         refresh_btn = QPushButton("刷新会话列表")
         refresh_btn.clicked.connect(self._refresh_sessions)
@@ -122,6 +211,8 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         center_l = QVBoxLayout(center)
+        center_l.setContentsMargins(0, 0, 0, 0)
+        center_l.setSpacing(4)
         cam_bar = QHBoxLayout()
         self.view_mode_combo = QComboBox()
         self.view_mode_combo.addItem("书籍", ViewMode.BOOK.value)
@@ -204,27 +295,21 @@ class MainWindow(QMainWindow):
         self.page_view = PageView()
         self.page_view.style_picked.connect(self._on_style_picked)
         self.page_view.region_picked.connect(self._on_region_picked)
+        self.page_view.region_adjusted.connect(self._on_region_adjusted)
 
         self.center_tabs = QTabWidget()
         self.center_tabs.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
-        self.hit_grid.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        self.page_view.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
         self.hits_tab = QWidget()
-        self.hits_tab.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
         hits_l = QVBoxLayout(self.hits_tab)
         hits_l.setContentsMargins(0, 0, 0, 0)
+        hits_l.setSpacing(4)
         hits_l.addLayout(cam_bar)
         hits_l.addWidget(self.hit_grid, stretch=1)
         self.center_tabs.addTab(self.hits_tab, "命中聚合")
         self.center_tabs.addTab(self.page_view, "页面浏览")
+        self.center_tabs.setCurrentWidget(self.page_view)
 
         self.detail_bar = HitDetailBar()
 
@@ -235,12 +320,7 @@ class MainWindow(QMainWindow):
 
         # Right: stats
         self.stats_panel = StatsPanel()
-        self.stats_panel.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-        )
         self.stats_panel.filter_requested.connect(self._on_stat_filter)
-
-        left.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         splitter.addWidget(left)
         splitter.addWidget(center)
@@ -248,24 +328,24 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([320, 800, 200])
+        splitter.setSizes([300, 900, 240])
 
-        root.addWidget(splitter)
-        # Reclaim the old toolbar band: no extra top/bottom padding around the
-        # three columns so the hit grid, page view, and group table can grow.
-        for lay in (
-            root,
-            left_l,
-            center_l,
-            self.search_panel.layout(),
-            self.stats_panel.layout(),
-        ):
-            margin = lay.contentsMargins()
-            lay.setContentsMargins(margin.left(), 0, margin.right(), 0)
+        root.addWidget(splitter, stretch=1)
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("打开 PDF 开始检查")
+        self.statusBar().hide()
+
+    def eventFilter(self, watched, event):  # noqa: N802 — Qt API
+        if (
+            watched is self.search_panel
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            self._search_scroll.updateGeometry()
+        return super().eventFilter(watched, event)
 
     def _build_menu(self) -> None:
+        self._toolbar = QToolBar("主工具")
+        self.addToolBar(self._toolbar)
         open_act = QAction("打开 PDF", self)
         open_act.triggered.connect(self.open_pdf)
         batch_act = QAction("批处理搜索…", self)
@@ -276,6 +356,10 @@ class MainWindow(QMainWindow):
         export_json.triggered.connect(self.export_json)
         save_sess = QAction("保存会话", self)
         save_sess.triggered.connect(self.save_session)
+        self._toolbar.addAction(open_act)
+        self._toolbar.addAction(save_sess)
+        self._toolbar.addAction(export_csv)
+        self._toolbar.addAction(export_json)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(open_act)
@@ -283,6 +367,34 @@ class MainWindow(QMainWindow):
         menu.addAction(save_sess)
         menu.addAction(export_csv)
         menu.addAction(export_json)
+
+        self._checks_menu = self.menuBar().addMenu("专项检查")
+        self._checks_dir = (
+            self._checks_dir_override
+            if self._checks_dir_override is not None
+            else default_checks_dir()
+        )
+        self._rebuild_checks_menu()
+
+        view_menu = self.menuBar().addMenu("视图")
+        self._show_toolbar_act = QAction("显示工具栏", self)
+        self._show_toolbar_act.setCheckable(True)
+        self._show_toolbar_act.setChecked(False)
+        self._show_toolbar_act.toggled.connect(self._toolbar.setVisible)
+        self._toolbar.visibilityChanged.connect(self._sync_toolbar_action)
+        view_menu.addAction(self._show_toolbar_act)
+        self._toolbar.setVisible(False)
+
+        self._show_statusbar_act = QAction("显示状态栏", self)
+        self._show_statusbar_act.setCheckable(True)
+        self._show_statusbar_act.setChecked(False)
+        self._show_statusbar_act.toggled.connect(self.statusBar().setVisible)
+        view_menu.addAction(self._show_statusbar_act)
+
+        edit_menu = self.menuBar().addMenu("编辑")
+        settings_act = QAction("设置…", self)
+        settings_act.triggered.connect(self.open_settings)
+        edit_menu.addAction(settings_act)
 
         help_menu = self.menuBar().addMenu("帮助")
         regex_act = QAction("正则表达式语法（Python re）…", self)
@@ -294,6 +406,13 @@ class MainWindow(QMainWindow):
         locale_act.triggered.connect(self._show_locale_escapes_help)
         help_menu.addAction(locale_act)
 
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self.prefs, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.prefs = dialog.result_prefs()
+        save_prefs(self.prefs, self._prefs_path)
+
     def _open_regex_docs(self) -> None:
         QDesktopServices.openUrl(
             QUrl("https://docs.python.org/zh-cn/3/library/re.html")
@@ -303,6 +422,134 @@ class MainWindow(QMainWindow):
         from ..regex_locale import LOCALE_ESCAPE_HELP
 
         QMessageBox.information(self, "本地字符集转义", LOCALE_ESCAPE_HELP)
+
+    def _sync_toolbar_action(self, visible: bool) -> None:
+        act = self._show_toolbar_act
+        if act.isChecked() == visible:
+            return
+        act.blockSignals(True)
+        act.setChecked(visible)
+        act.blockSignals(False)
+
+    def _rebuild_checks_menu(self) -> None:
+        self._checks_menu.clear()
+        for preset in builtin_presets():
+            act = QAction(preset.name, self._checks_menu)
+            act.triggered.connect(partial(self._open_check, preset))
+            self._checks_menu.addAction(act)
+        self._checks_menu.addSeparator()
+        saved = load_user_checks(self._checks_dir)
+        if not saved:
+            empty = QAction("（没有另存的检查）", self._checks_menu)
+            empty.setEnabled(False)
+            self._checks_menu.addAction(empty)
+        else:
+            for preset in saved:
+                act = QAction(preset.name, self._checks_menu)
+                act.triggered.connect(partial(self._open_check, preset))
+                self._checks_menu.addAction(act)
+        self._checks_menu.addSeparator()
+        export_act = QAction("导出用户检查…", self._checks_menu)
+        export_act.setEnabled(bool(saved))
+        export_act.triggered.connect(self.export_user_checks)
+        self._checks_menu.addAction(export_act)
+        import_act = QAction("导入用户检查…", self._checks_menu)
+        import_act.triggered.connect(self.import_user_checks)
+        self._checks_menu.addAction(import_act)
+
+    def export_user_checks(self) -> None:
+        saved = load_user_checks(self._checks_dir)
+        if not saved:
+            QMessageBox.information(self, "导出用户检查", "没有可导出的用户检查")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出用户检查",
+            "专项检查.json",
+            "JSON (*.json);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        out = Path(path)
+        if out.suffix.lower() != ".json":
+            out = out.with_suffix(".json")
+        try:
+            write_checks_bundle(out, saved)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "导出用户检查", str(exc))
+            return
+        self.statusBar().showMessage(f"已导出 {len(saved)} 项用户检查：{out.name}")
+
+    def import_user_checks(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入用户检查",
+            "",
+            "JSON (*.json);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        try:
+            incoming = load_checks_from_file(Path(path))
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            QMessageBox.warning(self, "导入用户检查", str(exc))
+            return
+        conflicts = [
+            item.name
+            for item in incoming
+            if path_for_name(self._checks_dir, item.name).exists()
+        ]
+        overwrite = False
+        if conflicts:
+            listed = "、".join(conflicts[:8])
+            if len(conflicts) > 8:
+                listed += f" 等 {len(conflicts)} 项"
+            answer = QMessageBox.question(
+                self,
+                "导入用户检查",
+                f"以下检查已存在：{listed}\n是否覆盖？选「否」则跳过同名项。",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            overwrite = answer == QMessageBox.StandardButton.Yes
+        try:
+            result = install_imported_checks(
+                self._checks_dir, incoming, overwrite=overwrite
+            )
+        except OSError as exc:
+            QMessageBox.warning(self, "导入用户检查", str(exc))
+            return
+        self._rebuild_checks_menu()
+        parts = [f"写入 {result.written} 项"]
+        if result.overwritten:
+            parts.append(f"其中覆盖 {result.overwritten} 项")
+        if result.skipped:
+            parts.append(f"跳过 {result.skipped} 项")
+        self.statusBar().showMessage("导入完成：" + "，".join(parts))
+
+    def _open_check(self, preset, _checked: bool = False) -> None:
+        dialog = CheckDialog(preset, checks_dir=self._checks_dir, parent=self)
+        dirty = False
+
+        def _mark_dirty() -> None:
+            nonlocal dirty
+            dirty = True
+
+        dialog.saved.connect(_mark_dirty)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        params = dialog.result_params() if accepted else None
+        if dirty:
+            # Rebuild after this menu action returns. Clearing the menu now
+            # would delete the action whose slot is still running.
+            QTimer.singleShot(0, self._rebuild_checks_menu)
+        if params is None:
+            return
+        self.search_panel.apply_check(params)
+        self.run_search(self.search_panel.build_search_query())
 
     def open_pdf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "打开 PDF", "", "PDF (*.pdf)")
@@ -341,6 +588,7 @@ class MainWindow(QMainWindow):
             self.hits = []
             self.current_search_id = None
             self._hit_by_id = {}
+            self._shown_by_id = {}
             self.search_panel._close_batch()
             offset = self.search_panel.page_offset_value()
             self.hit_grid.set_page_offset(offset)
@@ -367,11 +615,34 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            hits = search(self.index, query)
+            style, page_from, page_to = self.search_panel.presentation_filters()
+            outcome = search(
+                self.index,
+                query,
+                max_hits=self._hit_limit(),
+                max_raw_hits=self._raw_hit_limit(),
+                style=style,
+                page_from=page_from,
+                page_to=page_to,
+            )
             self.current_search_id = None
             self._drop_batch_filter()
             self.search_panel.hide_batch()
-            self._install_hits(hits)
+            status = None
+            if outcome.truncated:
+                status = (
+                    f"命中过多，已按当前过滤条件截至约 {outcome.limit} 处"
+                    "（可收窄检索式，或调整过滤后重新搜索）"
+                )
+            self._install_hits(outcome.hits, status=status)
+            if outcome.truncated:
+                QMessageBox.information(
+                    self,
+                    "命中过多",
+                    f"在当前样式/坐标/页码过滤下，命中已达上限 {outcome.limit} 处，已截断以免界面卡死。\n"
+                    "可收窄检索式；若改宽了过滤条件，请重新搜索以补全结果。\n"
+                    "命中上限可在「编辑 → 设置」中调整。",
+                )
         except ValueError as e:
             QMessageBox.warning(self, "搜索错误", str(e))
         finally:
@@ -390,7 +661,10 @@ class MainWindow(QMainWindow):
 
     def _presentation_hits(self) -> list[Hit]:
         style, page_from, page_to = self.search_panel.presentation_filters()
-        hits = filter_hits(self.hits, style, page_from, page_to)
+        chars = self.index.chars if self.index else None
+        hits = filter_hits(
+            self.hits, style, page_from, page_to, chars=chars
+        )
         return self._apply_entry_filter(hits)
 
     def _apply_entry_filter(self, hits: list[Hit]) -> list[Hit]:
@@ -399,10 +673,16 @@ class MainWindow(QMainWindow):
         checked = self.search_panel.checked_batch_indices()
         return [h for h in hits if self._hit_entry.get(h.hit_id) in checked]
 
+    def _ui_hit(self, hit_id: int) -> Hit | None:
+        """Prefer the presentation (region-clipped) hit for focus / tiles / detail."""
+        return self._shown_by_id.get(hit_id) or self._hit_by_id.get(hit_id)
+
     def _refresh_presentation(self, status: str | None = None) -> None:
         if self._in_batch_run:
             return
+        self._sync_region_overlay()
         shown = self._presentation_hits()
+        self._shown_by_id = {h.hit_id: h for h in shown}
         self.hit_grid.set_hits(shown)
         self.stats_panel.set_hits(shown)
         self.page_view.set_hits(shown)
@@ -474,6 +754,7 @@ class MainWindow(QMainWindow):
                 return False
             return True
 
+        style, page_from, page_to = self.search_panel.presentation_filters()
         self._in_batch_run = True
         try:
             results = run_batch(
@@ -481,6 +762,11 @@ class MainWindow(QMainWindow):
                 template,
                 self._batch_lines,
                 on_progress=on_progress,
+                max_hits=self._hit_limit(),
+                max_raw_hits=self._raw_hit_limit(),
+                style=style,
+                page_from=page_from,
+                page_to=page_to,
             )
         except Exception as e:
             QMessageBox.critical(self, "批处理失败", str(e))
@@ -495,6 +781,17 @@ class MainWindow(QMainWindow):
         self.current_search_id = None
         self._batch_results = results
         combined, self._hit_entry = flatten_batch_hits(results)
+        hit_limit = self._hit_limit()
+        truncated = any(entry.truncated for entry in results)
+        if len(combined) > hit_limit:
+            combined = combined[:hit_limit]
+            kept = {h.hit_id for h in combined}
+            self._hit_entry = {
+                hid: entry
+                for hid, entry in self._hit_entry.items()
+                if hid in kept
+            }
+            truncated = True
         title, rows = self._batch_view()
         name = self._batch_path.name if self._batch_path else "批处理"
         tip = str(self._batch_path) if self._batch_path else ""
@@ -504,7 +801,20 @@ class MainWindow(QMainWindow):
             file_tip=tip,
             rows=rows,
         )
-        self._install_hits(combined)
+        status = None
+        if truncated:
+            status = (
+                f"命中过多，仅保留前 {hit_limit} 处"
+                "（请收窄批处理中的检索式）"
+            )
+        self._install_hits(combined, status=status)
+        if truncated:
+            QMessageBox.information(
+                self,
+                "命中过多",
+                f"批处理命中合计超过上限，已截断至 {hit_limit} 处以免界面卡死。\n"
+                "请改用更具体的检索式；可在「编辑 → 设置」调整命中上限。",
+            )
 
     def _drop_batch_filter(self) -> None:
         self._batch_results = []
@@ -521,7 +831,10 @@ class MainWindow(QMainWindow):
         if entry.error:
             return None
         style, page_from, page_to = self.search_panel.presentation_filters()
-        return len(filter_hits(entry.hits, style, page_from, page_to))
+        chars = self.index.chars if self.index else None
+        return len(
+            filter_hits(entry.hits, style, page_from, page_to, chars=chars)
+        )
 
     def _batch_view(self) -> tuple[str, list[tuple[str, str, str]]]:
         counts: list[int | None] = []
@@ -693,7 +1006,7 @@ class MainWindow(QMainWindow):
         if not self.render_session:
             return
         for hid in self._pending_render_ids[:24]:
-            hit = self._hit_by_id.get(hid)
+            hit = self._ui_hit(hid)
             if not hit:
                 continue
             try:
@@ -706,7 +1019,7 @@ class MainWindow(QMainWindow):
             self._render_timer.start(30)
 
     def _on_hit_selected(self, hit_id: int) -> None:
-        hit = self._hit_by_id.get(hit_id)
+        hit = self._ui_hit(hit_id)
         if not hit:
             return
         offset = self.search_panel.page_offset_value()
@@ -726,7 +1039,7 @@ class MainWindow(QMainWindow):
         self.page_view.goto_hit(hit)
 
     def _on_hit_activated(self, hit_id: int) -> None:
-        hit = self._hit_by_id.get(hit_id)
+        hit = self._ui_hit(hit_id)
         if not hit:
             return
         self.center_tabs.setCurrentWidget(self.page_view)
@@ -735,22 +1048,47 @@ class MainWindow(QMainWindow):
 
     def _on_style_picked(self, font: str, size: float, color: int) -> None:
         self.search_panel.apply_style_pick(font=font, size=size, color=color, apply=True)
-        if not self.hits and self.search_panel.pattern.text().strip():
+        if not self.hits and self.search_panel.pattern.currentText().strip():
             self.run_search(self.search_panel.build_search_query())
         self.statusBar().showMessage(
             f"已拾取样式 {font} {size:.1f}pt {color_to_hex(color)} 并过滤"
         )
 
-    def _on_region_picked(self, region) -> None:
-        self.search_panel.apply_region(region, apply=True)
-        if not self.hits and self.search_panel.pattern.text().strip():
+    def _on_filters_changed(self) -> None:
+        self._refresh_presentation()
+
+    def _sync_region_overlay(self) -> None:
+        from ..models import RegionScope
+
+        style, _pf, _pt = self.search_panel.presentation_filters()
+        global_mode = style.region_scope == RegionScope.GLOBAL
+        self.page_view.set_filter_regions(
+            style.region_left or style.region,
+            style.region_right or style.region,
+            global_region=global_mode,
+        )
+
+    def _on_region_adjusted(self, region, side: str, layout: str) -> None:
+        # Live drag: update spin boxes only; hit list waits for mouse release.
+        self.search_panel.apply_region(region, side=side, scope=layout, apply=False)
+
+    def _on_region_picked(self, region, side: str, layout: str) -> None:
+        self.search_panel.apply_region(region, side=side, scope=layout, apply=True)
+        if not self.hits and self.search_panel.pattern.currentText().strip():
             self.run_search(self.search_panel.build_search_query())
-        self.statusBar().showMessage(f"已应用坐标过滤 {region}")
+        x0, y0, x1, y1 = region
+        side_label = {"both": "全部页", "left": "左页", "right": "右页"}.get(side, side)
+        self.statusBar().showMessage(
+            f"已应用坐标过滤·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
+        )
 
     def _on_mark(self, hit_id: int, mark: str | None) -> None:
         hit = self._hit_by_id.get(hit_id)
         if hit:
             hit.mark = mark
+        shown = self._shown_by_id.get(hit_id)
+        if shown is not None:
+            shown.mark = mark
         self.hit_grid.update_hit_mark(hit_id, mark)
         if self.current_search_id is not None:
             self.cache.update_hit_mark(self.current_search_id, hit_id, mark)

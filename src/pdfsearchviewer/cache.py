@@ -12,6 +12,7 @@ from .models import (
     DocumentIndex,
     Hit,
     NormalizeOptions,
+    RegionScope,
     SearchQuery,
     SpanInfo,
     StyleFilter,
@@ -343,6 +344,7 @@ def _query_to_json(query: SearchQuery) -> str:
                 "unify_digits": query.normalize.unify_digits,
                 "unify_dashes": query.normalize.unify_dashes,
                 "collapse_single_newlines": query.normalize.collapse_single_newlines,
+                "ignore_page_breaks": query.normalize.ignore_page_breaks,
             },
             "style": {
                 "fonts": query.style.fonts,
@@ -351,6 +353,14 @@ def _query_to_json(query: SearchQuery) -> str:
                 "size_tolerance": query.style.size_tolerance,
                 "colors": query.style.colors,
                 "region": list(query.style.region) if query.style.region else None,
+                "region_left": (
+                    list(query.style.region_left) if query.style.region_left else None
+                ),
+                "region_right": (
+                    list(query.style.region_right) if query.style.region_right else None
+                ),
+                "region_scope": query.style.region_scope.value,
+                "page_offset": query.style.page_offset,
                 "match_mode": query.style.match_mode.value,
             },
             "page_from": query.page_from,
@@ -365,6 +375,12 @@ def _query_from_json(s: str) -> SearchQuery:
     n = d.get("normalize", {})
     st = d.get("style", {})
     region = st.get("region")
+    region_left = st.get("region_left")
+    region_right = st.get("region_right")
+    try:
+        region_scope = RegionScope(st.get("region_scope", "global"))
+    except ValueError:
+        region_scope = RegionScope.GLOBAL
     return SearchQuery(
         pattern=d["pattern"],
         is_regex=d.get("is_regex", True),
@@ -377,6 +393,7 @@ def _query_from_json(s: str) -> SearchQuery:
             unify_dashes=n.get("unify_dashes", False),
             collapse_single_newlines=n.get("collapse_single_newlines", False)
             or d.get("dotall", False),
+            ignore_page_breaks=n.get("ignore_page_breaks", False),
         ),
         style=StyleFilter(
             fonts=st.get("fonts", []),
@@ -385,6 +402,10 @@ def _query_from_json(s: str) -> SearchQuery:
             size_tolerance=st.get("size_tolerance", 0.1),
             colors=st.get("colors", []),
             region=tuple(region) if region else None,  # type: ignore[arg-type]
+            region_left=tuple(region_left) if region_left else None,  # type: ignore[arg-type]
+            region_right=tuple(region_right) if region_right else None,  # type: ignore[arg-type]
+            region_scope=region_scope,
+            page_offset=int(st.get("page_offset", 0) or 0),
             match_mode=StyleMatchMode(st.get("match_mode", "majority")),
         ),
         page_from=d.get("page_from"),

@@ -168,22 +168,22 @@ def _index_from_text(text: str) -> DocumentIndex:
 
 def test_search_with_locale_escapes():
     idx = _index_from_text("拼音han字，标点。")
-    hits_c = search(idx, SearchQuery(pattern=r"\c+", is_regex=True))
+    hits_c = search(idx, SearchQuery(pattern=r"\c+", is_regex=True)).hits
     assert [h.text for h in hits_c] == ["拼音", "字", "标点"]
 
-    hits_p = search(idx, SearchQuery(pattern=r"\p", is_regex=True))
+    hits_p = search(idx, SearchQuery(pattern=r"\p", is_regex=True)).hits
     assert {h.text for h in hits_p} == {"，", "。"}
 
-    hits_y = search(idx, SearchQuery(pattern=r"\y+", is_regex=True))
+    hits_y = search(idx, SearchQuery(pattern=r"\y+", is_regex=True)).hits
     assert any("han" in h.text for h in hits_y)
 
     idx2 = _index_from_text("卷一章三甲")
-    hits_j = search(idx2, SearchQuery(pattern=r"\j+", is_regex=True))
+    hits_j = search(idx2, SearchQuery(pattern=r"\j+", is_regex=True)).hits
     assert [h.text for h in hits_j] == ["一", "三"]
 
 
 def test_search_literal_does_not_expand():
     idx = _index_from_text(r"\c 字")
-    hits = search(idx, SearchQuery(pattern=r"\c", is_regex=False))
+    hits = search(idx, SearchQuery(pattern=r"\c", is_regex=False)).hits
     assert len(hits) == 1
     assert hits[0].text == r"\c"

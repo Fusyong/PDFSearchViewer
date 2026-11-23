@@ -32,3 +32,38 @@ def spread_left_page(display_page: int) -> int:
 def spread_right_page(left_page: int) -> int:
     """Odd (recto) page paired with an even left page (or 0 → 1)."""
     return left_page + 1
+
+
+def book_spread(display_page: int) -> tuple[int | None, int | None]:
+    """Book layout: even left, odd right. Page 1 alone → ``(None, 1)``."""
+    left = spread_left_page(display_page)
+    right = spread_right_page(left)
+    return (left if left >= 1 else None, right if right >= 1 else None)
+
+
+def facing_spread(display_page: int) -> tuple[int | None, int | None]:
+    """Facing layout: consecutive pairs 1|2, 3|4, … (odd left when counting from 1)."""
+    if display_page < 1:
+        # Still pair around the requested number for negative/zero display pages.
+        if display_page % 2 == 1:
+            left = display_page
+        else:
+            left = display_page - 1
+    elif display_page % 2 == 1:
+        left = display_page
+    else:
+        left = display_page - 1
+    return left, left + 1
+
+
+def page_spread_side(display_page: int, scope: str) -> str:
+    """Return ``\"left\"`` or ``\"right\"`` for *display_page* under a region scope.
+
+    ``global`` is not side-based; callers should not need this. For safety it
+    returns ``\"right\"`` (same as a lone cover page in book view).
+    """
+    if scope == "facing":
+        return "left" if display_page % 2 == 1 else "right"
+    if scope == "book":
+        return "left" if display_page % 2 == 0 else "right"
+    return "right"

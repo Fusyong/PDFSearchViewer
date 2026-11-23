@@ -6,19 +6,23 @@ import pytest
 from pdfsearchviewer.models import (
     AlignMode,
     CameraSettings,
+    RegionScope,
     SearchQuery,
     StyleFilter,
     StyleMatchMode,
     ViewMode,
 )
 from pdfsearchviewer.page_numbers import (
+    book_spread,
+    facing_spread,
+    page_spread_side,
     spread_left_page,
     spread_right_page,
     to_display_page,
     to_pdf_page,
 )
 from pdfsearchviewer.renderer import _clip_rect
-from pdfsearchviewer.search_engine import filter_hits, search
+from pdfsearchviewer.search_engine import filter_hits, region_for_pdf_page, search
 
 # Reuse sample PDF fixtures from the search-engine suite
 from test_search_engine import doc_index, sample_pdf  # noqa: F401
@@ -36,7 +40,7 @@ def test_page_offset_roundtrip():
 
 
 def test_region_filter(doc_index):
-    all_hits = search(doc_index, SearchQuery(pattern=".", is_regex=True))
+    all_hits = search(doc_index, SearchQuery(pattern=".", is_regex=True)).hits
     assert len(all_hits) > 0
     region = (0.0, 0.0, 400.0, 100.0)
     hits = filter_hits(
@@ -88,6 +92,48 @@ def test_spread_pages():
     assert spread_left_page(3) == 2
     assert spread_left_page(4) == 4
     assert spread_left_page(5) == 4
+
+
+def test_book_spread():
+    assert book_spread(1) == (None, 1)
+    assert book_spread(2) == (2, 3)
+    assert book_spread(3) == (2, 3)
+    assert book_spread(4) == (4, 5)
+    assert book_spread(5) == (4, 5)
+
+
+def test_facing_spread():
+    assert facing_spread(1) == (1, 2)
+    assert facing_spread(2) == (1, 2)
+    assert facing_spread(3) == (3, 4)
+    assert facing_spread(4) == (3, 4)
+
+
+def test_page_spread_side():
+    assert page_spread_side(1, "book") == "right"
+    assert page_spread_side(2, "book") == "left"
+    assert page_spread_side(1, "facing") == "left"
+    assert page_spread_side(2, "facing") == "right"
+
+
+def test_region_for_pdf_page_book_sides():
+    left = (0.0, 0.0, 50.0, 50.0)
+    right = (100.0, 0.0, 150.0, 50.0)
+    style = StyleFilter(
+        region_left=left,
+        region_right=right,
+        region_scope=RegionScope.BOOK,
+        page_offset=0,
+    )
+    # display 1 (pdf 0) → right; display 2 (pdf 1) → left
+    assert region_for_pdf_page(style, 0) == right
+    assert region_for_pdf_page(style, 1) == left
+    # Unset side → unconstrained
+    only_left = StyleFilter(
+        region_left=left, region_scope=RegionScope.BOOK, page_offset=0
+    )
+    assert region_for_pdf_page(only_left, 0) is None
+    assert region_for_pdf_page(only_left, 1) == left
 
 
 def test_clip_rect_book_like_fit_width():
