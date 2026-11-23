@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .fields import hide_spin_buttons, run_on_return
 from ..checks import (
     FIELD_LABELS,
     MATCH_MODE_LABELS,
@@ -189,6 +190,8 @@ class CheckDialog(QDialog):
             row = _FieldRow(FIELD_LABELS[key], editor)
             self._rows[key] = row
             _connect_editor(editor, lambda _value=None, field=key: self._on_field_edited(field))
+            if isinstance(editor, (QSpinBox, QDoubleSpinBox)):
+                run_on_return(editor, self._search)
 
     def _on_same_toggled(self, expanded: bool) -> None:
         self._same_toggle.setArrowType(
@@ -295,16 +298,19 @@ def _make_editor(key: str) -> QWidget:
         return QCheckBox()
     if key in {"page_from", "page_to"}:
         spin = QSpinBox()
+        hide_spin_buttons(spin)
         spin.setRange(-99999, 99999)
         return spin
     if key in {"size_min", "size_max"}:
         spin_f = QDoubleSpinBox()
+        hide_spin_buttons(spin_f)
         spin_f.setRange(0, 200)
         spin_f.setSpecialValueText("不限")
         spin_f.setDecimals(2)
         return spin_f
     if key.startswith("region_") and key != "region_scope":
         region = QDoubleSpinBox()
+        hide_spin_buttons(region)
         region.setRange(-10000, 10000)
         region.setDecimals(2)
         region.setSingleStep(1.0)

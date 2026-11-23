@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .fields import hide_spin_buttons, run_on_return
+
 from ..prefs import MAX_MAX_HITS, MIN_MAX_HITS, AppPrefs
 
 
@@ -23,6 +25,7 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         form = QFormLayout()
         self.max_hits = QSpinBox()
+        hide_spin_buttons(self.max_hits)
         self.max_hits.setRange(MIN_MAX_HITS, MAX_MAX_HITS)
         self.max_hits.setSingleStep(100)
         self.max_hits.setValue(self._prefs.max_hits)
@@ -44,6 +47,11 @@ class SettingsDialog(QDialog):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok is not None:
+            ok.setDefault(True)
+            ok.setAutoDefault(True)
+        run_on_return(self.max_hits, self.accept)
         root.addWidget(buttons)
 
     def result_prefs(self) -> AppPrefs:

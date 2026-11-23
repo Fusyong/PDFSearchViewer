@@ -80,6 +80,7 @@ from ..renderer import PdfRenderSession
 from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
 from ..search_engine import filter_hits, search
 from .check_dialog import CheckDialog
+from .fields import fit_field, run_on_return
 from .file_list import FileListPanel
 from .hit_detail_bar import HitDetailBar
 from .hit_grid import HitGrid
@@ -87,24 +88,56 @@ from .page_view import PageView
 from .search_panel import SearchPanel
 from .settings_dialog import SettingsDialog
 from .stats_panel import StatsPanel
+from .toolbar_scroll import ToolbarScroll
+
+# Page toolbar fits inside this width. Narrower than the old one-row camera strip,
+# so the right-hand stats pane can be dragged open.
+_CENTER_MIN_WIDTH = 560
+_RIGHT_PREF_WIDTH = 300
 
 
 class _ContentHeightScroll(QScrollArea):
-    """Scroll area whose preferred/minimum height follows the content widget.
+    """Search form: height follows the form; width may shrink to two thirds.
 
-    Prevents a stretch sibling from squeezing the form and forcing a
-    scrollbar while leftover space still exists below.
+    Below the form's own width, the extra fields scroll sideways. The form is
+    not squeezed upward into a vertical scrollbar.
     """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._syncing = False
+        self.horizontalScrollBar().rangeChanged.connect(self._on_hbar_range)
+
+    def _on_hbar_range(self, _minimum: int, _maximum: int) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        self.updateGeometry()
+        self._syncing = False
+
+    def _preferred_height(self) -> int:
+        child = self.widget()
+        if child is None:
+            return super().sizeHint().height()
+        height = child.sizeHint().height() + 2 * self.frameWidth()
+        bar = self.horizontalScrollBar()
+        if bar.maximum() > 0:
+            height += bar.sizeHint().height()
+        return height
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
-        child = self.widget()
-        if child is not None:
-            hint.setHeight(child.sizeHint().height() + 2 * self.frameWidth())
+        hint.setHeight(self._preferred_height())
         return hint
 
     def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+        hint = super().minimumSizeHint()
+        child = self.widget()
+        if child is not None:
+            form_w = max(child.minimumSizeHint().width(), child.sizeHint().width())
+            hint.setWidth(max(hint.width(), (form_w * 2) // 3))
+        hint.setHeight(self._preferred_height())
+        return hint
 
 
 class MainWindow(QMainWindow):
@@ -194,7 +227,7 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
         self._search_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self._search_scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -234,7 +267,6 @@ class MainWindow(QMainWindow):
         center_l = QVBoxLayout(center)
         center_l.setContentsMargins(0, 0, 0, 0)
         center_l.setSpacing(4)
-        cam_bar = QHBoxLayout()
         self.view_mode_combo = QComboBox()
         self.view_mode_combo.addItem("书籍", ViewMode.BOOK.value)
         self.view_mode_combo.addItem("全宽", ViewMode.FIT_WIDTH.value)
@@ -260,26 +292,39 @@ class MainWindow(QMainWindow):
         self.zoom_spin.setRange(0.5, 8.0)
         self.zoom_spin.setSingleStep(0.25)
         self.zoom_spin.setValue(self.camera.zoom)
+        fit_field(self.zoom_spin, "8.00")
         self.margin_spin = QDoubleSpinBox()
         self.margin_spin.setRange(0, 100)
         self.margin_spin.setValue(self.camera.margin)
+        fit_field(self.margin_spin, "100.00")
         self.pan_x_spin = QDoubleSpinBox()
         self.pan_x_spin.setRange(-500, 500)
         self.pan_x_spin.setValue(0)
+        fit_field(self.pan_x_spin, "-500.00")
         self.pan_y_spin = QDoubleSpinBox()
         self.pan_y_spin.setRange(-500, 500)
         self.pan_y_spin.setValue(0)
+        fit_field(self.pan_y_spin, "-500.00")
         self.tile_w_spin = QSpinBox()
         self.tile_w_spin.setRange(80, 800)
         self.tile_w_spin.setValue(self.camera.tile_w)
+        fit_field(self.tile_w_spin, "800")
         self.tile_h_spin = QSpinBox()
         self.tile_h_spin.setRange(60, 600)
         self.tile_h_spin.setValue(self.camera.tile_h)
+        fit_field(self.tile_h_spin, "600")
         self.cols_spin = QSpinBox()
         self.cols_spin.setRange(1, 12)
         self.cols_spin.setValue(self.camera.columns)
+        fit_field(self.cols_spin, "12")
 
-        for w, lab in [
+        for combo in (self.view_mode_combo, self.align_combo, self.layout_combo):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        cam_row = QHBoxLayout()
+        cam_row.setSpacing(2)
+        for widget, label in (
             (self.view_mode_combo, "视窗"),
             (self.align_combo, "对齐"),
             (self.layout_combo, "排列"),
@@ -289,23 +334,20 @@ class MainWindow(QMainWindow):
             (self.pan_y_spin, "平移Y"),
             (self.tile_w_spin, "窗宽"),
             (self.tile_h_spin, "窗高"),
-        ]:
-            cam_bar.addWidget(QLabel(lab))
-            cam_bar.addWidget(w)
-            if hasattr(w, "valueChanged"):
-                w.valueChanged.connect(self._on_camera_changed)
-            else:
-                w.currentIndexChanged.connect(self._on_camera_changed)
-        cam_bar.addWidget(self.cols_label)
-        cam_bar.addWidget(self.cols_spin)
-        self.cols_spin.valueChanged.connect(self._on_camera_changed)
-        self.view_mode_combo.currentIndexChanged.connect(self._on_view_mode_changed)
-        self.layout_combo.currentIndexChanged.connect(self._on_layout_changed)
-
+        ):
+            cam_row.addWidget(QLabel(label))
+            cam_row.addWidget(widget)
+            run_on_return(widget, self._apply_camera)
+        cam_row.addWidget(self.cols_label)
+        cam_row.addWidget(self.cols_spin)
+        run_on_return(self.cols_spin, self._apply_camera)
         apply_cam = QPushButton("应用视图")
         apply_cam.clicked.connect(self._apply_camera)
-        cam_bar.addWidget(apply_cam)
-        cam_bar.addStretch(1)
+        cam_row.addWidget(apply_cam)
+        cam_row.addStretch(1)
+
+        self.view_mode_combo.currentIndexChanged.connect(self._on_view_mode_changed)
+        self.layout_combo.currentIndexChanged.connect(self._on_layout_changed)
 
         self.hit_grid = HitGrid()
         self.hit_grid.hit_selected.connect(self._on_hit_selected)
@@ -327,7 +369,7 @@ class MainWindow(QMainWindow):
         hits_l = QVBoxLayout(self.hits_tab)
         hits_l.setContentsMargins(0, 0, 0, 0)
         hits_l.setSpacing(4)
-        hits_l.addLayout(cam_bar)
+        hits_l.addWidget(ToolbarScroll(cam_row))
         hits_l.addWidget(self.hit_grid, stretch=1)
         self.center_tabs.addTab(self.hits_tab, "命中聚合")
         self.center_tabs.addTab(self.page_view, "页面浏览")
@@ -344,18 +386,76 @@ class MainWindow(QMainWindow):
         self.stats_panel = StatsPanel()
         self.stats_panel.filter_requested.connect(self._on_stat_filter)
 
+        # Left may shrink by about a third (search form then scrolls sideways)
+        # and can be dragged wider than the form. Center stays wide enough for
+        # the page toolbar; giving width up is what lets the stats pane open.
+        self._center_pane = center
+        self._center_pane.setMinimumWidth(_CENTER_MIN_WIDTH)
+        self._splitter = splitter
+        self._split_initialized = False
+        self._split_retry_pending = False
+        self._split_retries = 0
         splitter.addWidget(left)
         splitter.addWidget(center)
         splitter.addWidget(self.stats_panel)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([300, 900, 240])
+        self._apply_pane_limits()
+        form_w = self._form_width()
+        splitter.setSizes([form_w, 900, _RIGHT_PREF_WIDTH])
 
         root.addWidget(splitter, stretch=1)
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("打开 PDF 开始检查")
         self.statusBar().hide()
+
+    def _form_width(self) -> int:
+        return max(
+            self.search_panel.sizeHint().width(),
+            self.search_panel.minimumSizeHint().width(),
+            1,
+        )
+
+    def _apply_pane_limits(self) -> None:
+        """Left pane can shrink by about a third, and has no maximum width."""
+        form_w = self._form_width()
+        files_w = self.file_list.minimumSizeHint().width()
+        # File-list buttons already sit near two thirds of the form; don't clip them.
+        self._left_pane.setMinimumWidth(max(files_w, (form_w * 2) // 3))
+
+    def showEvent(self, event) -> None:  # noqa: N802 — Qt API
+        super().showEvent(event)
+        if self._split_initialized or self._split_retry_pending:
+            return
+        self._split_retry_pending = True
+        QTimer.singleShot(0, self._retry_initial_split)
+
+    def _retry_initial_split(self) -> None:
+        self._split_retry_pending = False
+        if self._split_initialized:
+            return
+        if self._splitter.width() <= 0 and self._split_retries < 5:
+            self._split_retries += 1
+            self._split_retry_pending = True
+            QTimer.singleShot(0, self._retry_initial_split)
+            return
+        self._split_initialized = True
+        self._apply_initial_split()
+
+    def _apply_initial_split(self) -> None:
+        self._apply_pane_limits()
+        total = self._splitter.width()
+        if total <= 0:
+            return
+        left = max(self._left_pane.minimumWidth(), self._form_width())
+        right = max(self.stats_panel.minimumWidth(), _RIGHT_PREF_WIDTH)
+        center_min = max(self._center_pane.minimumWidth(), _CENTER_MIN_WIDTH)
+        if left + right + center_min > total:
+            right = max(self.stats_panel.minimumWidth(), total - left - center_min)
+        if left + right + center_min > total:
+            left = max(self._left_pane.minimumWidth(), total - right - center_min)
+        self._splitter.setSizes([left, max(center_min, total - left - right), right])
 
     def eventFilter(self, watched, event):  # noqa: N802 — Qt API
         if (
@@ -1188,9 +1288,6 @@ class MainWindow(QMainWindow):
     def _on_layout_changed(self, *_args) -> None:
         layout = LayoutMode(self.layout_combo.currentData())
         self.cols_label.setText("行数" if layout == LayoutMode.COLUMN else "列数")
-
-    def _on_camera_changed(self, *_args) -> None:
-        pass
 
     def _apply_camera(self) -> None:
         self.camera = CameraSettings(

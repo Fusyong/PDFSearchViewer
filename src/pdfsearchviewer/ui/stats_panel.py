@@ -19,10 +19,6 @@ from PySide6.QtWidgets import (
 from ..models import Hit
 from ..stats import group_hits, summary_counts
 
-# 分组列最多大约 8 个汉字；更长的标签省略，悬停查看全文。
-_GROUP_LABEL_CHARS = 8
-
-
 def _hover_tip(label: str, count: int) -> str:
     """Full group label and count. Rich text so long labels wrap."""
     safe = html.escape(label).replace("\n", "<br>")
@@ -73,6 +69,7 @@ class StatsPanel(QWidget):
         self.table.setVerticalHeader(_RowNumberHeader(self.table))
         self.table.setHorizontalHeaderLabels(["分组", "数量"])
         self.table.setWordWrap(False)
+        # 列比文字窄时右侧省略，悬停仍是全文；右栏拉宽后这一列跟着变宽。
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -90,10 +87,10 @@ class StatsPanel(QWidget):
         self.clear_filter_btn_hint.setStyleSheet("color: #666; font-size: 11px;")
         self.clear_filter_btn_hint.setWordWrap(True)
 
-        layout.addWidget(self.summary)
         layout.addLayout(top)
         layout.addWidget(self.table, stretch=1)
         layout.addWidget(self.clear_filter_btn_hint)
+        layout.addWidget(self.summary)
 
         self._hits: list[Hit] = []
         self._groups = []
@@ -128,14 +125,13 @@ class StatsPanel(QWidget):
             self.table.setItem(i, 1, count_item)
         self._apply_column_widths()
 
-    def _column_bounds(self) -> tuple[int, int, int, int]:
+    def _column_bounds(self) -> tuple[int, int, int]:
         fm = self.table.fontMetrics()
         slack = 20
         group_min = fm.horizontalAdvance("分组") + slack
-        group_max = fm.horizontalAdvance("中" * _GROUP_LABEL_CHARS) + slack
         count_min = fm.horizontalAdvance("数量") + slack
         count_max = max(count_min, fm.horizontalAdvance("000000") + slack)
-        return group_min, group_max, count_min, count_max
+        return group_min, count_min, count_max
 
     def _content_width(self, column: int) -> int:
         header = self.table.horizontalHeader()
@@ -151,7 +147,7 @@ class StatsPanel(QWidget):
             return
         self._fitting = True
         try:
-            group_min, _group_max, count_min, count_max = self._column_bounds()
+            group_min, count_min, count_max = self._column_bounds()
             count_w = min(max(self._content_width(1), count_min), count_max)
             self.table.setColumnWidth(1, count_w)
             self.table.horizontalHeader().setMinimumSectionSize(group_min)

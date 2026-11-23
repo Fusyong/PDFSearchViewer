@@ -36,6 +36,7 @@ from ..models import (
 from ..normalize import color_to_hex, parse_hex_color
 from ..page_numbers import to_display_page, to_pdf_page
 from ..recent_searches import RecentSearches, default_recent_path
+from .fields import fit_field, run_on_return
 
 # 可编辑下拉框的回车会把 returnPressed 连发两次，同一式子在短时间内只提交一次。
 _SUBMIT_GAP_S = 0.3
@@ -137,24 +138,35 @@ class SearchPanel(QWidget):
 
         style_box = QGroupBox("样式过滤")
         form = QFormLayout(style_box)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setLabelAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.use_style = QCheckBox("启用样式过滤")
         self.font_edit = QLineEdit()
         self.font_edit.setPlaceholderText("字体名子串，逗号分隔")
+        fit_field(self.font_edit, "Times New Roman")
         self.size_min = QDoubleSpinBox()
         self.size_min.setRange(0, 200)
         self.size_min.setSpecialValueText("不限")
         self.size_min.setValue(0)
+        fit_field(self.size_min, "200.00")
         self.size_max = QDoubleSpinBox()
         self.size_max.setRange(0, 200)
         self.size_max.setSpecialValueText("不限")
         self.size_max.setValue(0)
+        fit_field(self.size_max, "200.00")
         self.color_edit = QLineEdit()
         self.color_edit.setPlaceholderText("如 #000000，逗号分隔")
+        fit_field(self.color_edit, "#000000")
         self.match_mode = QComboBox()
         self.match_mode.addItem("多数字符", StyleMatchMode.MAJORITY.value)
         self.match_mode.addItem("首个 span", StyleMatchMode.FIRST_SPAN.value)
         self.match_mode.addItem("全部字符", StyleMatchMode.ALL.value)
         self.match_mode.addItem("任一字符", StyleMatchMode.ANY.value)
+        self.match_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.match_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._style_widgets = (
             self.font_edit,
             self.size_min,
@@ -208,22 +220,46 @@ class SearchPanel(QWidget):
             sp.setDecimals(2)
             sp.setSingleStep(1.0)
             sp.setEnabled(False)
+            # A few digits cover a page; the ±10000 range must not widen the box.
+            fit_field(sp, "-000.00")
         self.use_region.toggled.connect(self._on_region_toggled)
         region_outer.addWidget(self.use_region)
         region_grid = QGridLayout()
+        region_grid.setHorizontalSpacing(4)
+        region_grid.setColumnStretch(3, 1)
         region_grid.addWidget(QLabel("左页"), 0, 1)
         region_grid.addWidget(QLabel("右页"), 0, 2)
         for row, axis in enumerate(("x0", "y0", "x1", "y1"), start=1):
-            region_grid.addWidget(QLabel(axis), row, 0)
-            region_grid.addWidget(getattr(self, f"region_left_{axis}"), row, 1)
-            region_grid.addWidget(getattr(self, f"region_right_{axis}"), row, 2)
+            axis_label = QLabel(axis)
+            axis_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            axis_label.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
+            )
+            region_grid.addWidget(axis_label, row, 0)
+            region_grid.addWidget(
+                getattr(self, f"region_left_{axis}"),
+                row,
+                1,
+                Qt.AlignmentFlag.AlignLeft,
+            )
+            region_grid.addWidget(
+                getattr(self, f"region_right_{axis}"),
+                row,
+                2,
+                Qt.AlignmentFlag.AlignLeft,
+            )
         region_outer.addLayout(region_grid)
 
         page_box = QGroupBox("页码")
         page_form = QFormLayout(page_box)
+        page_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        page_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.page_offset = QSpinBox()
         self.page_offset.setRange(-99999, 99999)
         self.page_offset.setValue(0)
+        fit_field(self.page_offset, "-0000")
         self.page_offset.setToolTip(
             "图书页码 = PDF页（1-based）+ 偏置。可为负数。"
             "用户看到与输入的均为偏置后的页码。"
@@ -232,18 +268,21 @@ class SearchPanel(QWidget):
         self.page_from = QSpinBox()
         self.page_from.setRange(-99999, 99999)
         self.page_from.setValue(1)
+        fit_field(self.page_from, "-0000")
         self.page_to = QSpinBox()
         self.page_to.setRange(-99999, 99999)
         self.page_to.setValue(1)
+        fit_field(self.page_to, "-0000")
         self._page_count = 0
         self._default_page_to: int | None = None
-        self.use_page_range = QCheckBox("页码过滤")
+        self.use_page_range = QCheckBox("过滤")
         page_row.addWidget(self.use_page_range)
         page_row.addWidget(QLabel("从"))
         page_row.addWidget(self.page_from)
         page_row.addWidget(QLabel("到"))
         page_row.addWidget(self.page_to)
-        page_form.addRow("页码偏置", self.page_offset)
+        page_row.addStretch(1)
+        page_form.addRow("偏置", self.page_offset)
         page_form.addRow(page_row)
 
         self.search_btn = QPushButton("搜索")
@@ -293,6 +332,22 @@ class SearchPanel(QWidget):
 
         self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
         self._connect_filter_signals()
+        self._bind_enter_actions()
+
+    def _bind_enter_actions(self) -> None:
+        """Enter in a filter field applies that filter immediately."""
+        apply_filters = self.filters_changed.emit
+        for widget in (
+            self.font_edit,
+            self.color_edit,
+            self.size_min,
+            self.size_max,
+            *self._region_spins,
+            self.page_offset,
+            self.page_from,
+            self.page_to,
+        ):
+            run_on_return(widget, apply_filters)
 
     def _connect_filter_signals(self) -> None:
         self.use_style.toggled.connect(lambda *_: self.filters_changed.emit())

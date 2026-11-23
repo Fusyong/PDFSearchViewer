@@ -46,6 +46,8 @@ from ..region_edit import (
     widget_to_pdf,
 )
 from ..renderer import PdfRenderSession
+from .fields import hide_spin_buttons, run_on_return
+from .toolbar_scroll import ToolbarScroll
 
 _SPREAD_GAP_PX = 12
 
@@ -480,8 +482,10 @@ class PageView(QWidget):
         bar = QHBoxLayout()
 
         self.page_spin = QSpinBox()
+        hide_spin_buttons(self.page_spin)
         self.page_spin.setRange(1, 1)
         self.page_spin.valueChanged.connect(self._on_page_spin)
+        run_on_return(self.page_spin, lambda: self._on_page_spin(self.page_spin.value()))
         bar.addWidget(QLabel("页"))
         bar.addWidget(self.page_spin)
 
@@ -542,6 +546,8 @@ class PageView(QWidget):
         self.status = QLabel("")
         bar.addWidget(self.status, stretch=1)
 
+        self._toolbar_scroll = ToolbarScroll(bar)
+
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(False)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
@@ -591,7 +597,7 @@ class PageView(QWidget):
         self._stack.addWidget(self.scroll)
         self._stack.setCurrentWidget(self._empty_hint)
 
-        root.addLayout(bar)
+        root.addWidget(self._toolbar_scroll)
         root.addWidget(self._stack, stretch=1)
         self._set_chrome_enabled(False)
         self._install_shortcuts()

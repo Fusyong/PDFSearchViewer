@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication
 
 from pdfsearchviewer.region_edit import (
     RegionHandle,
@@ -138,3 +138,47 @@ def test_apply_region_side_only_updates_one_column(qapp, tmp_path):
     assert style.region_scope.value == "book"
     assert style.region_left == (1.0, 2.0, 3.0, 4.0)
     assert style.region_right == (10.0, 20.0, 30.0, 40.0)
+
+
+def test_filter_fields_stay_narrow_and_enter_applies(qapp, tmp_path):
+    from PySide6.QtTest import QTest
+
+    panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.show()
+    qapp.processEvents()
+    assert panel.region_left_x0.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+    assert panel.page_from.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+    assert panel.size_min.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+    assert panel.region_left_x0.maximumWidth() <= 130
+    assert panel.page_from.maximumWidth() <= 100
+    assert panel.font_edit.maximumWidth() <= 220
+    assert panel.size_min.maximumWidth() <= 110
+    assert panel.color_edit.maximumWidth() <= 140
+
+    panel.use_region.setChecked(True)
+    fired: list[int] = []
+    panel.filters_changed.connect(lambda: fired.append(1))
+    edit = panel.region_left_x0.lineEdit()
+    edit.setFocus()
+    edit.selectAll()
+    QTest.keyClicks(edit, "15.5")
+    fired.clear()
+    QTest.keyClick(edit, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert panel.region_left_x0.value() == pytest.approx(15.5)
+    assert fired
+    panel.close()
+
+
+def test_region_axis_labels_stay_beside_the_fields(qapp, tmp_path):
+    panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.resize(520, 900)
+    panel.show()
+    qapp.processEvents()
+    grid = panel.use_region.parentWidget().layout().itemAt(1).layout()
+    label = grid.itemAtPosition(1, 0).widget()
+    spin = grid.itemAtPosition(1, 1).widget()
+    gap = spin.x() - (label.x() + label.width())
+    assert label.width() < 48
+    assert gap <= 8
+    panel.close()

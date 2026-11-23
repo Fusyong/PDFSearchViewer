@@ -7,11 +7,14 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QApplication, QSizePolicy
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QHBoxLayout, QSizePolicy
 
+from pdfsearchviewer.models import Hit
 from pdfsearchviewer.ui.main_window import MainWindow
 from pdfsearchviewer.ui.stats_panel import StatsPanel
+from pdfsearchviewer.ui.toolbar_scroll import ToolbarScroll
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +85,79 @@ def test_main_window_center_gets_extra_width(qapp, tmp_path):
         assert not window._show_statusbar_act.isChecked()
         window._show_statusbar_act.setChecked(True)
         assert not window.statusBar().isHidden()
+    finally:
+        window.close()
+        window.cache.close()
+
+
+def test_left_shrinks_by_a_third_and_right_opens_group_labels(qapp, tmp_path):
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+    )
+    try:
+        window.resize(QSize(1400, 900))
+        window.show()
+        qapp.processEvents()
+        assert window.width() <= 1550
+
+        splitter = window._splitter
+        form_w = window.search_panel.sizeHint().width()
+        floor = window._left_pane.minimumWidth()
+        files_w = window.file_list.minimumSizeHint().width()
+        assert floor <= max(files_w, (form_w * 2) // 3) + 8
+
+        bar = window.hits_tab.findChild(ToolbarScroll)
+        assert isinstance(bar._host.layout(), QHBoxLayout)
+        assert window.zoom_spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+        assert window.page_view.page_spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+        assert window.zoom_spin.maximumWidth() <= 90
+        assert window.pan_x_spin.maximumWidth() <= 120
+
+        total = sum(splitter.sizes())
+        center_min = window._center_pane.minimumWidth()
+        right_min = window.stats_panel.minimumWidth()
+        splitter.setSizes([floor, center_min, total - floor - center_min])
+        qapp.processEvents()
+        shrunk = splitter.sizes()
+        assert shrunk[0] <= floor + 8
+        assert shrunk[2] >= 400
+        if window.search_panel.minimumSizeHint().width() > shrunk[0] + 8:
+            assert window._search_scroll.horizontalScrollBar().maximum() > 0
+
+        left_wide = min(max(form_w, floor) + 140, total - center_min - right_min)
+        splitter.setSizes([left_wide, total - left_wide - right_min, right_min])
+        qapp.processEvents()
+        assert splitter.sizes()[0] >= min(form_w, floor) + 80
+
+        edit = window.zoom_spin.lineEdit()
+        edit.setFocus()
+        edit.selectAll()
+        QTest.keyClicks(edit, "3")
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert window.camera.zoom == 3
+
+        stats_layout = window.stats_panel.layout()
+        assert stats_layout.itemAt(stats_layout.count() - 1).widget() is window.stats_panel.summary
+
+        label = "宋体加粗很长的分组名称拉宽右栏后应完整显示"
+        window.stats_panel.set_hits(
+            [Hit(1, 0, label, label, (0.0, 0.0, 1.0, 1.0), 0, 1, "F", 10.0, 0)]
+        )
+        qapp.processEvents()
+        narrow_right = max(right_min, 170)
+        splitter.setSizes([floor, total - floor - narrow_right, narrow_right])
+        qapp.processEvents()
+        narrow_col = window.stats_panel.table.columnWidth(0)
+        text_w = window.stats_panel.table.fontMetrics().horizontalAdvance(label)
+        wide_right = min(max(text_w + 180, 520), total - floor - center_min)
+        splitter.setSizes([floor, total - floor - wide_right, wide_right])
+        qapp.processEvents()
+        wide_col = window.stats_panel.table.columnWidth(0)
+        assert wide_col > narrow_col + 40
+        assert wide_col >= text_w
+        assert window.stats_panel.table.item(0, 0).text() == label
     finally:
         window.close()
         window.cache.close()
