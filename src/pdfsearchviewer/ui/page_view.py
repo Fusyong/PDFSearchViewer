@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QToolButton,
     QVBoxLayout,
@@ -191,7 +192,11 @@ class PageView(QWidget):
         self._fit_retries = 0
         self._scroll_after_render = False
 
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
 
         self.page_spin = QSpinBox()

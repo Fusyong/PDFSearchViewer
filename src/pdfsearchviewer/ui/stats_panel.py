@@ -51,6 +51,9 @@ class StatsPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         layout = QVBoxLayout(self)
         self.summary = QLabel("命中: 0")
         self.summary.setWordWrap(True)

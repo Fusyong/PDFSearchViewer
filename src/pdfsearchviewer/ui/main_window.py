@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStatusBar,
@@ -110,13 +111,16 @@ class MainWindow(QMainWindow):
         left_l.addWidget(QLabel("已保存会话"))
         self.session_list = QListWidget()
         self.session_list.itemDoubleClicked.connect(self._load_session)
-        left_l.addWidget(self.session_list)
+        left_l.addWidget(self.session_list, stretch=1)
         refresh_btn = QPushButton("刷新会话列表")
         refresh_btn.clicked.connect(self._refresh_sessions)
         left_l.addWidget(refresh_btn)
 
         # Center: camera + grid + detail
         center = QWidget()
+        center.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         center_l = QVBoxLayout(center)
         cam_bar = QHBoxLayout()
         self.view_mode_combo = QComboBox()
@@ -202,7 +206,19 @@ class MainWindow(QMainWindow):
         self.page_view.region_picked.connect(self._on_region_picked)
 
         self.center_tabs = QTabWidget()
+        self.center_tabs.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.hit_grid.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.page_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.hits_tab = QWidget()
+        self.hits_tab.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         hits_l = QVBoxLayout(self.hits_tab)
         hits_l.setContentsMargins(0, 0, 0, 0)
         hits_l.addLayout(cam_bar)
@@ -219,7 +235,12 @@ class MainWindow(QMainWindow):
 
         # Right: stats
         self.stats_panel = StatsPanel()
+        self.stats_panel.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         self.stats_panel.filter_requested.connect(self._on_stat_filter)
+
+        left.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         splitter.addWidget(left)
         splitter.addWidget(center)
@@ -230,8 +251,8 @@ class MainWindow(QMainWindow):
         splitter.setSizes([320, 800, 200])
 
         root.addWidget(splitter)
-        # The main toolbar used to sit between the menu and these panels.
-        # Drop only the top margin so that band is given to the panels.
+        # Reclaim the old toolbar band: no extra top/bottom padding around the
+        # three columns so the hit grid, page view, and group table can grow.
         for lay in (
             root,
             left_l,
@@ -240,7 +261,7 @@ class MainWindow(QMainWindow):
             self.stats_panel.layout(),
         ):
             margin = lay.contentsMargins()
-            lay.setContentsMargins(margin.left(), 0, margin.right(), margin.bottom())
+            lay.setContentsMargins(margin.left(), 0, margin.right(), 0)
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("打开 PDF 开始检查")
 

@@ -237,7 +237,6 @@ class SearchPanel(QWidget):
         layout.addWidget(page_box)
         layout.addLayout(btn_row)
         layout.addWidget(self.batch_box)
-        layout.addStretch(1)
 
         self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
         self._connect_filter_signals()
