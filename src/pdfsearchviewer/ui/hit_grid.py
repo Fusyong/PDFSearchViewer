@@ -110,6 +110,9 @@ class HitGrid(QScrollArea):
         self.setWidgetResizable(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self._container = QWidget()
         self._grid = QGridLayout(self._container)
         self._grid.setSpacing(8)
@@ -257,11 +260,18 @@ class HitGrid(QScrollArea):
         self._clear_grid()
         self._cells.clear()
         self._cell_of.clear()
+        self._grid.setRowStretch(0, 0)
+        self._grid.setColumnStretch(0, 0)
         hits = self.visible_hits()
         if not hits:
             ph = QLabel("暂无命中")
             ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ph.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            )
             self._grid.addWidget(ph, 0, 0)
+            self._grid.setRowStretch(0, 1)
+            self._grid.setColumnStretch(0, 1)
             return
 
         if self._camera.view_mode == ViewMode.BOOK:
