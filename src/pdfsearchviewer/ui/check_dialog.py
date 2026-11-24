@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
 from .fields import hide_spin_buttons, run_on_return
 from ..checks import (
     FIELD_LABELS,
-    MATCH_MODE_LABELS,
     PARAM_FIELDS,
     REGION_SCOPE_LABELS,
     CheckParams,
@@ -274,11 +273,6 @@ class CheckDialog(QDialog):
 
 
 def _make_editor(key: str) -> QWidget:
-    if key == "match_mode":
-        box = QComboBox()
-        for label, value in MATCH_MODE_LABELS:
-            box.addItem(label, value)
-        return box
     if key == "region_scope":
         scope = QComboBox()
         for label, value in REGION_SCOPE_LABELS:
@@ -288,6 +282,7 @@ def _make_editor(key: str) -> QWidget:
         "is_regex",
         "case_insensitive",
         "whole_word",
+        "collapse_row_col_breaks",
         "dotall",
         "ignore_page_breaks",
         "strip_whitespace",
@@ -348,7 +343,7 @@ def _read_editor(key: str, editor: QWidget) -> object:
         return editor.isChecked()
     if isinstance(editor, QComboBox):
         data = editor.currentData()
-        return data if isinstance(data, str) else MATCH_MODE_LABELS[0][1]
+        return data if isinstance(data, str) else ""
     if isinstance(editor, QSpinBox):
         return int(editor.value())
     if isinstance(editor, QDoubleSpinBox):

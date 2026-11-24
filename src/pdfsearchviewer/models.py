@@ -54,13 +54,6 @@ class SpanInfo:
         return strip_font_subset(self.font)
 
 
-class StyleMatchMode(str, Enum):
-    FIRST_SPAN = "first_span"
-    MAJORITY = "majority"
-    ALL = "all"
-    ANY = "any"
-
-
 class RegionScope(str, Enum):
     """How left/right page regions map onto document pages."""
 
@@ -71,9 +64,14 @@ class RegionScope(str, Enum):
 
 @dataclass
 class StyleFilter:
-    """Optional style predicates; None / empty means no constraint."""
+    """Style and region match bounds. Empty means that axis is unconstrained.
 
-    fonts: list[str] = field(default_factory=list)  # substring match on display name
+    A character outside an active bound is not searchable: the regex cannot
+    see it and cannot cross it. Font, size, and color are combined with AND.
+    Several font names (or several colors) are OR within that one field.
+    """
+
+    fonts: list[str] = field(default_factory=list)  # substring of the display name
     size_min: Optional[float] = None
     size_max: Optional[float] = None
     size_tolerance: float = 0.1
@@ -85,7 +83,14 @@ class StyleFilter:
     region_scope: RegionScope = RegionScope.GLOBAL
     # Display-page offset used when resolving BOOK / FACING sides.
     page_offset: int = 0
-    match_mode: StyleMatchMode = StyleMatchMode.MAJORITY
+
+    def has_style_constraints(self) -> bool:
+        return (
+            bool(self.fonts)
+            or self.size_min is not None
+            or self.size_max is not None
+            or bool(self.colors)
+        )
 
     def is_empty(self) -> bool:
         return (
@@ -98,7 +103,7 @@ class StyleFilter:
             and self.region_right is None
         )
 
-    def has_region_filter(self) -> bool:
+    def has_region_bounds(self) -> bool:
         return (
             self.region is not None
             or self.region_left is not None
@@ -112,6 +117,9 @@ class NormalizeOptions:
     strip_whitespace: bool = False
     unify_digits: bool = False  # reserved
     unify_dashes: bool = False  # reserved
+    # Drop lone \n that only separate glyphs in the same row or column
+    # (wide letter-spacing / single-column runs). True soft wraps stay.
+    collapse_row_col_breaks: bool = True
     # Drop lone \n (soft wrap); keep a barrier for \n\n+ unless ignore_page_breaks
     collapse_single_newlines: bool = False
     # Drop \n\n+ page / blank-line barriers so '.' can cross pages
@@ -122,6 +130,7 @@ class NormalizeOptions:
             self.strip_whitespace
             or self.unify_digits
             or self.unify_dashes
+            or self.collapse_row_col_breaks
             or self.collapse_single_newlines
             or self.ignore_page_breaks
         )

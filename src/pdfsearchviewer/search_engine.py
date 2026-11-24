@@ -3,25 +3,27 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from .models import (
     BBox,
     CharInfo,
     DocumentIndex,
     Hit,
-    NormalizeOptions,
     RegionScope,
     SearchQuery,
     StyleFilter,
     strip_font_subset,
 )
 from .normalize import (
+    RANGE_BARRIER,
     build_normalized_stream,
+    drop_row_col_breaks,
     effective_normalize,
     fold_soft_break_marks,
     normalize_display_text,
     regex_has_unescaped_dot,
+    rewrite_dot_for_range_barriers,
     rewrite_dot_for_soft_breaks,
     trim_pattern_whitespace,
 )
@@ -31,8 +33,9 @@ from .regex_locale import expand_locale_escapes
 # Patterns like "." can match every character. Collecting and rendering
 # unbounded hits freezes the UI; stop early and tell the user.
 DEFAULT_MAX_HITS = 2000
-# When presentation filters reject most text matches, keep scanning until
-# enough *passing* hits exist — but never retain more raw hits than this.
+# Kept so older settings math still has a ceiling. Search itself stops at
+# max_hits: style, region, and page range are boundaries inside the stream,
+# so every recorded hit already lies inside them.
 DEFAULT_MAX_RAW_HITS = 100_000
 
 
@@ -72,9 +75,9 @@ def _normalized_side_regions(
 
 
 def region_for_pdf_page(style: StyleFilter, pdf_page: int) -> BBox | None:
-    """Return the clip rectangle for *pdf_page*, or ``None`` if unconstrained.
+    """Return the match rectangle for *pdf_page*, or ``None`` if unconstrained.
 
-    When the style has no region filter at all, returns ``None``. When a side is
+    When the style has no region bound at all, returns ``None``. When a side is
     unset under BOOK/FACING, that side is also unconstrained (``None``).
     """
     scope, left, right = _normalized_side_regions(style)
@@ -87,189 +90,96 @@ def region_for_pdf_page(style: StyleFilter, pdf_page: int) -> BBox | None:
     return left if side == "left" else right
 
 
-def _contiguous_char_runs(chars: Sequence[CharInfo]) -> list[list[CharInfo]]:
-    """Group characters into runs of adjacent ``char_index`` values."""
-    if not chars:
-        return []
-    ordered = sorted(chars, key=lambda c: c.char_index)
-    runs: list[list[CharInfo]] = [[ordered[0]]]
-    for c in ordered[1:]:
-        if c.char_index == runs[-1][-1].char_index + 1:
-            runs[-1].append(c)
-        else:
-            runs.append([c])
-    return runs
-
-
-def clip_hit_to_region(
-    hit: Hit,
-    chars: Sequence[CharInfo],
-    region: BBox,
-    *,
-    normalize: NormalizeOptions | None = None,
-) -> Hit | None:
-    """Keep the main in-region character run of *hit*.
-
-    Broad matches such as ``.+`` / ``.*`` often span a whole page. Characters
-    whose centers fall inside the filter rectangle can still form several
-    disconnected clusters (e.g. a side header plus body glyphs that only
-    graze the rectangle). Unioning them yields a huge highlight box; instead
-    keep the longest contiguous run — the same shape a per-character ``.``
-    search would emphasize for that cluster.
-    """
-    if hit.char_start < 0 or hit.char_end > len(chars):
-        return None
-    slice_chars = chars[hit.char_start : hit.char_end]
-    inside = [
-        c
-        for c in slice_chars
-        if c.page == hit.page and _center_in_region(c.bbox, region)
-    ]
-    if not inside:
-        return None
-
-    page_chars = [c for c in slice_chars if c.page == hit.page]
-    runs = _contiguous_char_runs(inside)
-    # Prefer the longest run; ties keep reading order (first run).
-    primary = max(runs, key=lambda run: (len(run), -run[0].char_index))
-
-    if (
-        page_chars
-        and len(inside) == len(page_chars)
-        and len(runs) == 1
-        and len(primary) == len(page_chars)
-    ):
-        # Entire page portion already one in-region run — keep original hit.
-        return hit
-
-    original = "".join(c.text for c in primary)
-    if not original:
-        return None
-    opts = normalize or NormalizeOptions()
-    font, size, color = _dominant_style(primary)
-    return Hit(
-        hit_id=hit.hit_id,
-        page=hit.page,
-        text=original,
-        normalized_text=normalize_display_text(original, opts),
-        bbox=_bbox_union(primary),
-        char_start=primary[0].char_index,
-        char_end=primary[-1].char_index + 1,
-        font=font,
-        size=size,
-        color=color,
-        mark=hit.mark,
-    )
-
-
-def hit_passes_presentation_filters(
-    hit: Hit,
+def _bounds_active(
     style: StyleFilter,
-    page_from: int | None = None,
-    page_to: int | None = None,
-    *,
-    chars: Sequence[CharInfo] | None = None,
+    page_from: int | None,
+    page_to: int | None,
 ) -> bool:
-    """Style / region / page range. Also used while searching to count the hit cap.
-
-    When *chars* is provided and a region filter is active, a hit passes if any
-    of its characters fall inside the region (see ``clip_hit_to_region``), not
-    only if the union-bbox center does.
-    """
     return (
-        refine_hit_for_presentation(
-            hit, style, page_from=page_from, page_to=page_to, chars=chars
-        )
-        is not None
+        page_from is not None
+        or page_to is not None
+        or style.has_region_bounds()
+        or style.has_style_constraints()
     )
 
 
-def refine_hit_for_presentation(
-    hit: Hit,
+def _char_matches_style(ch: CharInfo, style: StyleFilter) -> bool:
+    """Font, size, and color. Each set field must pass; fonts and colors are OR."""
+    if style.fonts:
+        name = strip_font_subset(ch.font).casefold()
+        if not any(token.casefold() in name for token in style.fonts if token):
+            return False
+    tolerance = style.size_tolerance
+    if style.size_min is not None and ch.size + tolerance < style.size_min:
+        return False
+    if style.size_max is not None and ch.size - tolerance > style.size_max:
+        return False
+    if style.colors and ch.color not in style.colors:
+        return False
+    return True
+
+
+def _char_in_bounds(
+    ch: CharInfo,
     style: StyleFilter,
-    page_from: int | None = None,
-    page_to: int | None = None,
-    *,
-    chars: Sequence[CharInfo] | None = None,
-    normalize: NormalizeOptions | None = None,
-) -> Hit | None:
-    """Return the hit as shown under filters, or ``None`` if it is rejected.
+    page_from: int | None,
+    page_to: int | None,
+) -> bool:
+    if page_from is not None and ch.page < page_from:
+        return False
+    if page_to is not None and ch.page > page_to:
+        return False
+    if style.has_region_bounds():
+        region = region_for_pdf_page(style, ch.page)
+        if region is not None and not _center_in_region(ch.bbox, region):
+            return False
+    if style.has_style_constraints() and not _char_matches_style(ch, style):
+        return False
+    return True
 
-    May return a region-clipped copy when *chars* and a page region are set.
+
+def mask_out_of_range(
+    raw_text: str,
+    stream_map: Sequence[int],
+    chars: Sequence[CharInfo],
+    style: StyleFilter,
+    page_from: int | None,
+    page_to: int | None,
+) -> str:
+    """Replace out-of-range characters with ``RANGE_BARRIER``.
+
+    Structural newlines (``stream_map`` entry ``-1``) stay, so page breaks
+    keep their own meaning. Adjacent barriers are collapsed later.
     """
-    if page_from is not None and hit.page < page_from:
-        return None
-    if page_to is not None and hit.page > page_to:
-        return None
-
-    working = hit
-    style_rest = style
-    if style.has_region_filter():
-        page_region = region_for_pdf_page(style, hit.page)
-        if page_region is not None:
-            if chars is not None:
-                clipped = clip_hit_to_region(
-                    hit, chars, page_region, normalize=normalize
-                )
-                if clipped is None:
-                    return None
-                working = clipped
-            else:
-                # Fallback without char geometry: union-bbox center must lie inside.
-                if not _center_in_region(hit.bbox, page_region):
-                    return None
-        style_rest = replace(
-            style,
-            region=None,
-            region_left=None,
-            region_right=None,
-        )
-
-    if style_rest.is_empty():
-        return working
-    if style_rest.fonts:
-        name = strip_font_subset(working.font).lower()
-        if not any(f.lower() in name or name in f.lower() for f in style_rest.fonts):
-            return None
-    if (
-        style_rest.size_min is not None
-        and working.size + style_rest.size_tolerance < style_rest.size_min
-    ):
-        return None
-    if (
-        style_rest.size_max is not None
-        and working.size - style_rest.size_tolerance > style_rest.size_max
-    ):
-        return None
-    if style_rest.colors and working.color not in style_rest.colors:
-        return None
-    return working
+    if not _bounds_active(style, page_from, page_to):
+        return raw_text
+    out = list(raw_text)
+    limit = min(len(raw_text), len(stream_map))
+    for i in range(limit):
+        char_index = stream_map[i]
+        if char_index < 0 or char_index >= len(chars):
+            continue
+        if not _char_in_bounds(chars[char_index], style, page_from, page_to):
+            out[i] = RANGE_BARRIER
+    return "".join(out)
 
 
-def filter_hits(
-    hits: list[Hit],
-    style: StyleFilter | None = None,
-    page_from: int | None = None,
-    page_to: int | None = None,
-    *,
-    chars: Sequence[CharInfo] | None = None,
-    normalize: NormalizeOptions | None = None,
-) -> list[Hit]:
-    """Apply presentation filters; optionally clip hits to ``style.region``."""
-    style = style or StyleFilter()
-    out: list[Hit] = []
-    for h in hits:
-        refined = refine_hit_for_presentation(
-            h,
-            style,
-            page_from=page_from,
-            page_to=page_to,
-            chars=chars,
-            normalize=normalize,
-        )
-        if refined is not None:
-            out.append(refined)
-    return out
+def collapse_range_barriers(
+    text: str, norm_to_stream: list[int]
+) -> tuple[str, list[int]]:
+    """Fold consecutive range barriers into one, mapped so they are not hit text."""
+    out_chars: list[str] = []
+    out_map: list[int] = []
+    for ch, stream_i in zip(text, norm_to_stream, strict=True):
+        if ch == RANGE_BARRIER:
+            if out_chars and out_chars[-1] == RANGE_BARRIER:
+                continue
+            out_chars.append(ch)
+            out_map.append(-1)
+            continue
+        out_chars.append(ch)
+        out_map.append(stream_i)
+    return "".join(out_chars), out_map
 
 
 def _dominant_style(chars: list[CharInfo]) -> tuple[str, float, int]:
@@ -310,23 +220,38 @@ def search(
     page_from: int | None = None,
     page_to: int | None = None,
 ) -> SearchResult:
-    """Run text search; optional style / page filters affect the hit cap only.
+    """Run text search.
 
-    ``max_hits`` counts hits that pass ``style`` / page range (the same filters
-    used for presentation). Rejected text matches are still kept in ``hits`` so
-    the user can loosen filters later without re-searching, until the scan stops.
-
-    Without active filters this matches the old behaviour (stop at ``max_hits``
-    raw hits). With selective filters the scan may go further — that is intentional
-    so a broad pattern plus a tight region/style still finds enough rows. An absolute
-    ``max_raw_hits`` ceiling still protects memory and UI time.
+    Style, region, and page range are match boundaries. Characters outside
+    them become a barrier: the pattern cannot see them and ``.`` cannot cross
+    them. ``max_hits`` counts the hits that result. ``max_raw_hits`` is kept
+    for callers and does not change the scan.
     """
+    del max_raw_hits  # boundaries are applied in the stream; every hit counts
     if not query.pattern:
         return SearchResult(hits=[])
 
     opts = effective_normalize(query.normalize, dotall=query.dotall)
+    bound_style = style or StyleFilter()
+    bounded = _bounds_active(bound_style, page_from, page_to)
+    raw_text = index.raw_text
+    stream_map = index.stream_map
+    if bounded:
+        raw_text = mask_out_of_range(
+            raw_text,
+            stream_map,
+            index.chars,
+            bound_style,
+            page_from,
+            page_to,
+        )
+    # Join glyphs that share a row or column before other newline handling.
+    if opts.collapse_row_col_breaks:
+        raw_text, stream_map = drop_row_col_breaks(
+            raw_text, stream_map, index.chars
+        )
     search_text, norm_to_stream = build_normalized_stream(
-        index.raw_text, index.stream_map, opts
+        raw_text, stream_map, opts
     )
 
     flags = 0
@@ -353,40 +278,43 @@ def search(
     # (and plain text) fold the marks away so「学习」still matches 学\\n习.
     # Patterns with ``.`` keep the marks, but rewrite ``.`` so it cannot match
     # a mark alone (otherwise「假.」hits are just「假」).
+    # Range barriers are excluded from ``.`` as well, and are not removed when
+    # soft marks are folded.「忽略换页符」does not remove them either.
+    has_dot = query.is_regex and regex_has_unescaped_dot(body)
     if opts.collapse_single_newlines:
-        if query.is_regex and regex_has_unescaped_dot(body):
-            body = rewrite_dot_for_soft_breaks(body)
+        if has_dot:
+            body = rewrite_dot_for_soft_breaks(
+                body, extra_excluded=RANGE_BARRIER if bounded else ""
+            )
         else:
             search_text, norm_to_stream = fold_soft_break_marks(
                 search_text, norm_to_stream
             )
+    elif bounded and has_dot:
+        body = rewrite_dot_for_range_barriers(body)
+    if bounded:
+        search_text, norm_to_stream = collapse_range_barriers(
+            search_text, norm_to_stream
+        )
 
     try:
         cre = re.compile(body, flags)
     except re.error as e:
         raise ValueError(f"无效正则表达式: {e}") from e
 
-    cap_style = style or StyleFilter()
-    use_cap_filters = (
-        not cap_style.is_empty()
-        or page_from is not None
-        or page_to is not None
-    )
-
     hits: list[Hit] = []
     hit_id = 0
-    passing = 0
     truncated = False
 
     for m in cre.finditer(search_text):
         if m.start() == m.end():
             continue
-        # map normalized [start, end) -> stream indices -> char indices
+        # map normalized [start, end) -> working stream indices -> char indices
         stream_indices = norm_to_stream[m.start() : m.end()]
         char_indices = [
-            index.stream_map[si]
+            stream_map[si]
             for si in stream_indices
-            if 0 <= si < len(index.stream_map) and index.stream_map[si] >= 0
+            if 0 <= si < len(stream_map) and stream_map[si] >= 0
         ]
         if not char_indices:
             continue
@@ -426,26 +354,7 @@ def search(
         hits.append(hit)
         hit_id += 1
 
-        if use_cap_filters:
-            if (
-                refine_hit_for_presentation(
-                    hit,
-                    cap_style,
-                    page_from=page_from,
-                    page_to=page_to,
-                    chars=index.chars,
-                    normalize=opts,
-                )
-                is not None
-            ):
-                passing += 1
-            if max_hits is not None and passing >= max_hits:
-                truncated = True
-                break
-            if max_raw_hits is not None and len(hits) >= max_raw_hits:
-                truncated = True
-                break
-        elif max_hits is not None and len(hits) >= max_hits:
+        if max_hits is not None and len(hits) >= max_hits:
             truncated = True
             break
 

@@ -9,7 +9,6 @@ from pdfsearchviewer.models import (
     RegionScope,
     SearchQuery,
     StyleFilter,
-    StyleMatchMode,
     ViewMode,
 )
 from pdfsearchviewer.page_numbers import (
@@ -22,7 +21,7 @@ from pdfsearchviewer.page_numbers import (
     to_pdf_page,
 )
 from pdfsearchviewer.renderer import _clip_rect
-from pdfsearchviewer.search_engine import filter_hits, region_for_pdf_page, search
+from pdfsearchviewer.search_engine import region_for_pdf_page, search
 
 # Reuse sample PDF fixtures from the search-engine suite
 from test_search_engine import doc_index, sample_pdf  # noqa: F401
@@ -39,19 +38,20 @@ def test_page_offset_roundtrip():
             assert to_pdf_page(to_display_page(pdf, offset), offset) == pdf
 
 
-def test_region_filter(doc_index):
-    all_hits = search(doc_index, SearchQuery(pattern=".", is_regex=True)).hits
-    assert len(all_hits) > 0
+def test_region_bounds_on_document(doc_index):
     region = (0.0, 0.0, 400.0, 100.0)
-    hits = filter_hits(
-        all_hits,
-        StyleFilter(region=region, match_mode=StyleMatchMode.MAJORITY),
-    )
-    assert len(hits) <= len(all_hits)
-    assert len(hits) >= 1
+    hits = search(
+        doc_index,
+        SearchQuery(pattern=".", is_regex=True),
+        max_hits=None,
+        style=StyleFilter(region=region),
+    ).hits
+    assert hits
     for h in hits:
+        cx = (h.bbox[0] + h.bbox[2]) / 2
         cy = (h.bbox[1] + h.bbox[3]) / 2
-        assert cy <= 120.0
+        assert region[0] <= cx <= region[2]
+        assert region[1] <= cy <= region[3]
 
 
 def test_clip_rect_fit_width_left():

@@ -16,7 +16,6 @@ from .models import (
     SearchQuery,
     SpanInfo,
     StyleFilter,
-    StyleMatchMode,
 )
 
 
@@ -343,6 +342,7 @@ def _query_to_json(query: SearchQuery) -> str:
                 "strip_whitespace": query.normalize.strip_whitespace,
                 "unify_digits": query.normalize.unify_digits,
                 "unify_dashes": query.normalize.unify_dashes,
+                "collapse_row_col_breaks": query.normalize.collapse_row_col_breaks,
                 "collapse_single_newlines": query.normalize.collapse_single_newlines,
                 "ignore_page_breaks": query.normalize.ignore_page_breaks,
             },
@@ -361,7 +361,6 @@ def _query_to_json(query: SearchQuery) -> str:
                 ),
                 "region_scope": query.style.region_scope.value,
                 "page_offset": query.style.page_offset,
-                "match_mode": query.style.match_mode.value,
             },
             "page_from": query.page_from,
             "page_to": query.page_to,
@@ -391,6 +390,7 @@ def _query_from_json(s: str) -> SearchQuery:
             strip_whitespace=n.get("strip_whitespace", False),
             unify_digits=n.get("unify_digits", False),
             unify_dashes=n.get("unify_dashes", False),
+            collapse_row_col_breaks=n.get("collapse_row_col_breaks", True),
             collapse_single_newlines=n.get("collapse_single_newlines", False)
             or d.get("dotall", False),
             ignore_page_breaks=n.get("ignore_page_breaks", False),
@@ -406,7 +406,6 @@ def _query_from_json(s: str) -> SearchQuery:
             region_right=tuple(region_right) if region_right else None,  # type: ignore[arg-type]
             region_scope=region_scope,
             page_offset=int(st.get("page_offset", 0) or 0),
-            match_mode=StyleMatchMode(st.get("match_mode", "majority")),
         ),
         page_from=d.get("page_from"),
         page_to=d.get("page_to"),

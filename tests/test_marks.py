@@ -37,7 +37,8 @@ def test_group_by_mark_splits_notes_and_names_empty():
         _hit(5, " 勘误 "),
         _hit(6, EMPTY_MARK_LABEL),
     ]
-    groups = {g.key: g for g in group_hits(hits, "mark")}
+    ordered = group_hits(hits, "mark")
+    groups = {g.key: g for g in ordered}
     assert sum(g.count for g in groups.values()) == len(hits)
     assert groups["\x00"].label == UNMARKED_LABEL
     assert groups["\x00"].hit_ids == [1]
@@ -47,9 +48,28 @@ def test_group_by_mark_splits_notes_and_names_empty():
     assert groups["\x02勘误"].hit_ids == [4, 5]
     assert groups["\x02" + EMPTY_MARK_LABEL].label == EMPTY_MARK_LABEL
     assert groups["\x02" + EMPTY_MARK_LABEL].hit_ids == [6]
+    # Groups follow the earliest hit in each group (match order).
+    assert [g.key for g in ordered] == ["\x00", "\x01", "\x02勘误", "\x02" + EMPTY_MARK_LABEL]
     counts = summary_counts(hits)
     assert counts["marked"] == 5
     assert counts["unmarked"] == 1
+
+
+def test_groups_ordered_by_earliest_hit_not_by_count():
+    hits = [
+        _hit(0, None, page=0),
+        _hit(1, None, page=0),
+        _hit(2, None, page=0),
+        _hit(3, "晚", page=1),
+    ]
+    hits[0] = Hit(0, 0, "乙", "乙", (0.0, 0.0, 1.0, 1.0), 0, 1, "F", 10.0, 0)
+    hits[1] = Hit(1, 0, "甲", "甲", (0.0, 0.0, 1.0, 1.0), 0, 1, "F", 10.0, 0)
+    hits[2] = Hit(2, 0, "甲", "甲", (0.0, 0.0, 1.0, 1.0), 0, 1, "F", 10.0, 0)
+    hits[3] = Hit(3, 1, "丙", "丙", (0.0, 0.0, 1.0, 1.0), 0, 1, "F", 10.0, 0)
+    groups = group_hits(hits, "text")
+    assert [g.label for g in groups] == ["乙", "甲", "丙"]
+    assert groups[1].count == 2
+    assert groups[1].hit_ids == [1, 2]
 
 
 def test_stats_panel_lists_mark_groups(qapp: QApplication):

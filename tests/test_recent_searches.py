@@ -112,15 +112,17 @@ def test_search_options_default_on(qapp, tmp_path):
     panel = SearchPanel(recent_path=tmp_path / "recent_searches.json")
     assert panel.is_regex.isChecked()
     assert panel.case_insensitive.isChecked()
-    assert panel.dotall.isChecked()
+    assert panel.collapse_row_col.isChecked()
+    assert not panel.dotall.isChecked()
     assert panel.strip_ws.isChecked()
     assert not panel.whole_word.isChecked()
     query = panel.build_search_query()
     assert query.is_regex
     assert query.case_insensitive
-    assert query.dotall
+    assert not query.dotall
     assert query.normalize.strip_whitespace
-    assert query.normalize.collapse_single_newlines
+    assert query.normalize.collapse_row_col_breaks
+    assert not query.normalize.collapse_single_newlines
     assert not query.normalize.ignore_page_breaks
 
 

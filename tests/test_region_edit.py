@@ -113,14 +113,14 @@ def test_page_view_region_syncs_with_search_panel(qapp, tmp_path):
 
     panel.region_left_x1.setValue(150)
     panel.region_right_x1.setValue(150)
-    style, _, _ = panel.presentation_filters()
+    style, _, _ = panel.match_bounds()
     assert style.region is not None
     assert style.region[2] == pytest.approx(150.0)
     view.set_filter_regions(style.region_left, style.region_right, global_region=True)
     assert view.canvas.filter_region()[2] == pytest.approx(150.0)
 
     panel.use_region.setChecked(False)
-    style, _, _ = panel.presentation_filters()
+    style, _, _ = panel.match_bounds()
     assert style.region is None
     view.set_filter_region(None)
     assert view.canvas.filter_region() is None
@@ -134,7 +134,7 @@ def test_apply_region_side_only_updates_one_column(qapp, tmp_path):
     panel.apply_region((10, 20, 30, 40), side="right", scope="book", apply=False)
     assert panel.region_left_x0.value() == pytest.approx(1.0)
     assert panel.region_right_x1.value() == pytest.approx(30.0)
-    style, _, _ = panel.presentation_filters()
+    style, _, _ = panel.match_bounds()
     assert style.region_scope.value == "book"
     assert style.region_left == (1.0, 2.0, 3.0, 4.0)
     assert style.region_right == (10.0, 20.0, 30.0, 40.0)

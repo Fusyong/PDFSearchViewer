@@ -137,10 +137,10 @@ def test_column_layout_down_stays_in_the_lane(qapp: QApplication):
     qapp.processEvents()
 
 
-def test_book_arrows_skip_empty_pages(qapp: QApplication):
+def test_book_arrows_follow_match_order(qapp: QApplication):
     grid = HitGrid()
     grid.set_camera(CameraSettings(view_mode=ViewMode.BOOK, tile_w=80, tile_h=40))
-    # display pages with offset 0: pdf 0 → 1 (right), pdf 1 → 2 (left), pdf 2 → 3 (right)
+    # Match order, not page packing: pdf 0 → right, pdf 1 → left, pdf 2 → right
     grid.set_hits(
         [
             _hit(10, 0),
@@ -155,10 +155,10 @@ def test_book_arrows_skip_empty_pages(qapp: QApplication):
     grid._select(10)
     _press(grid, Qt.Key.Key_Down, qapp)
     _press(grid, Qt.Key.Key_Down, qapp)
-    _press(grid, Qt.Key.Key_Left, qapp)  # empty verso beside the second recto hit
-    _press(grid, Qt.Key.Key_Up, qapp)
+    _press(grid, Qt.Key.Key_Down, qapp)
     _press(grid, Qt.Key.Key_Left, qapp)
-    assert selected == [10, 30, 40, 30, 20]
+    _press(grid, Qt.Key.Key_Up, qapp)
+    assert selected == [10, 20, 30, 40, 30, 20]
 
     box = grid._tiles[20].mark_cb
     box.setFocus()

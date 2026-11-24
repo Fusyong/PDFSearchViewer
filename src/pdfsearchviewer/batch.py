@@ -137,8 +137,8 @@ def run_batch(
     ``on_progress(index, total, pattern)`` is called before each line.
     Return False from it to stop; results gathered so far are returned.
     An invalid pattern is recorded on that line and does not abort the rest.
-    Each line is capped by ``max_hits`` the same way as a normal search
-    (counting hits that pass optional presentation filters).
+    Each line is capped by ``max_hits`` the same way as a normal search.
+    Style, region, and page range are match boundaries on that search.
     """
     total = len(lines)
     results: list[BatchLineResult] = []

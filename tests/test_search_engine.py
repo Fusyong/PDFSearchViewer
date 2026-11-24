@@ -13,13 +13,10 @@ from pdfsearchviewer.models import (
     NormalizeOptions,
     SearchQuery,
     StyleFilter,
-    StyleMatchMode,
 )
 from pdfsearchviewer.normalize import build_normalized_stream, normalize_display_text
 from pdfsearchviewer.search_engine import (
     DEFAULT_MAX_HITS,
-    filter_hits,
-    hit_passes_presentation_filters,
     search,
 )
 from pdfsearchviewer.stats import group_hits, summary_counts
@@ -115,15 +112,13 @@ def test_strip_whitespace_optional(doc_index):
     norms = {h.normalized_text for h in hits}
     assert pattern in norms or any(pattern in n for n in norms)
 
-def test_style_size_filter(doc_index):
+def test_style_size_bounds(doc_index):
     q = SearchQuery(pattern=".", is_regex=True)
-    all_hits = search(doc_index, q).hits
-    style = StyleFilter(
-        size_min=13.5, size_max=14.5, match_mode=StyleMatchMode.MAJORITY
-    )
-    hits = filter_hits(all_hits, style)
+    all_hits = search(doc_index, q, max_hits=None).hits
+    style = StyleFilter(size_min=13.5, size_max=14.5)
+    hits = search(doc_index, q, max_hits=None, style=style).hits
     assert hits
-    assert all(13.5 <= h.size <= 14.5 for h in hits)
+    assert all(13.4 <= h.size <= 14.6 for h in hits)
     assert len(hits) < len(all_hits)
 
 
@@ -206,21 +201,14 @@ def test_search_caps_excessive_hits(doc_index):
     assert len(defaulted.hits) <= DEFAULT_MAX_HITS
 
 
-def test_search_cap_counts_filtered_hits(doc_index):
-    """With a style filter, keep scanning until enough *passing* hits exist."""
+def test_search_cap_counts_in_range_hits(doc_index):
+    """A style bound limits what can match, and the cap counts those hits."""
     all_dots = search(
         doc_index, SearchQuery(pattern=".", is_regex=True), max_hits=None
     ).hits
     assert len(all_dots) >= 3
-    # Pick a size that only a minority of characters use.
     target = all_dots[0].size
-    style = StyleFilter(
-        size_min=target - 0.01,
-        size_max=target + 0.01,
-        match_mode=StyleMatchMode.MAJORITY,
-    )
-    passing_total = len(filter_hits(all_dots, style))
-    assert passing_total >= 1
+    style = StyleFilter(size_min=target - 0.01, size_max=target + 0.01)
     capped = search(
         doc_index,
         SearchQuery(pattern=".", is_regex=True),
@@ -228,13 +216,8 @@ def test_search_cap_counts_filtered_hits(doc_index):
         style=style,
     )
     assert capped.truncated
-    assert sum(
-        1
-        for h in capped.hits
-        if hit_passes_presentation_filters(h, style)
-    ) == 1
-    # Raw list may include rejects that came before the first pass.
-    assert len(capped.hits) >= 1
+    assert len(capped.hits) == 1
+    assert abs(capped.hits[0].size - target) <= 0.2
 
 
 def test_dot_star_and_plus_stop_at_page_barrier(doc_index):
@@ -339,8 +322,8 @@ def _index_split_regions(left: str, right: str) -> DocumentIndex:
     )
 
 
-def test_region_clips_broad_dot_plus_like_narrow_pattern():
-    """坐标过滤：`.+` 整页命中裁成区域内文字，与较窄模式一致。"""
+def test_region_bounds_split_dot_plus_and_block_crossing():
+    """坐标范围：`.+` 只配框内连续文字；借用框外文字的短语不命中。"""
     idx = _index_split_regions("HEADER", "BODY")
     region = (0.0, 0.0, 10.0, 20.0)  # covers HEADER only
     style = StyleFilter(region=region)
@@ -350,22 +333,29 @@ def test_region_clips_broad_dot_plus_like_narrow_pattern():
         idx,
         SearchQuery(pattern=".+", is_regex=True, normalize=opts, dotall=True),
         max_hits=None,
+        style=style,
     ).hits
-    assert len(broad) == 1
-    assert broad[0].text == "HEADERBODY"
-    # Without char geometry, union-bbox center fails the region test.
-    assert filter_hits(broad, style) == []
-    clipped = filter_hits(broad, style, chars=idx.chars)
-    assert [h.text for h in clipped] == ["HEADER"]
+    assert [h.text for h in broad] == ["HEADER"]
+
+    crossed = search(
+        idx,
+        SearchQuery(pattern="HEADERBODY", is_regex=False),
+        max_hits=None,
+        style=style,
+    ).hits
+    assert crossed == []
 
     narrow = search(
-        idx, SearchQuery(pattern="HEADER", is_regex=False), max_hits=None
+        idx,
+        SearchQuery(pattern="HEADER", is_regex=False),
+        max_hits=None,
+        style=style,
     ).hits
-    assert filter_hits(narrow, style, chars=idx.chars)[0].text == "HEADER"
+    assert narrow[0].text == "HEADER"
 
 
-def test_search_cap_counts_region_clipped_hits():
-    """Hit cap with a region filter counts clipped passes, not union-bbox centers."""
+def test_search_cap_counts_region_hits():
+    """The hit cap counts in-range matches, not text outside the rectangle."""
     idx = _index_split_regions("AB", "CD")
     region = (0.0, 0.0, 5.0, 20.0)
     style = StyleFilter(region=region)
@@ -377,14 +367,12 @@ def test_search_cap_counts_region_clipped_hits():
         style=style,
     )
     assert capped.truncated
-    assert len(filter_hits(capped.hits, style, chars=idx.chars)) == 1
-    assert filter_hits(capped.hits, style, chars=idx.chars)[0].text == "AB"
+    assert len(capped.hits) == 1
+    assert capped.hits[0].text == "AB"
 
 
-def test_region_clip_keeps_longest_contiguous_run_only():
-    """In-region glyphs that only graze the filter must not widen the header box."""
-    # HEADER at x=0..6; two body glyphs also with centers inside the region but
-    # separated in the stream (gap of out-of-region chars).
+def test_region_bounds_keep_each_in_range_island():
+    """Two in-range runs separated by out-of-range text are two matches."""
     header = "HEADER"
     gap = "...."
     grazers = "xy"
@@ -396,7 +384,6 @@ def test_region_clip_keeps_longest_contiguous_run_only():
         elif i < len(header) + len(gap):
             bbox = (200.0 + i, 0.0, 201.0 + i, 12.0)  # outside region
         else:
-            # Centers inside region, but disconnected from HEADER.
             bbox = (8.0, 0.0, 9.0, 12.0)
         chars.append(
             CharInfo(
@@ -425,11 +412,294 @@ def test_region_clip_keeps_longest_contiguous_run_only():
     region = (0.0, 0.0, 10.0, 20.0)
     style = StyleFilter(region=region)
     opts = NormalizeOptions(strip_whitespace=True, collapse_single_newlines=True)
-    broad = search(
+    hits = search(
         idx,
         SearchQuery(pattern=".+", is_regex=True, normalize=opts, dotall=True),
         max_hits=None,
+        style=style,
     ).hits
-    clipped = filter_hits(broad, style, chars=idx.chars)
-    assert [h.text for h in clipped] == ["HEADER"]
-    assert clipped[0].bbox[2] - clipped[0].bbox[0] < 10.0
+    assert [h.text for h in hits] == ["HEADER", "xy"]
+    assert hits[0].bbox[2] - hits[0].bbox[0] < 10.0
+
+
+def _index_styled_run() -> DocumentIndex:
+    """宋宋 in Song, then 黑黑 in Hei, one page."""
+    text = "宋宋黑黑"
+    fonts = ["Song", "Song", "Hei", "Hei"]
+    chars: list[CharInfo] = []
+    for i, ch in enumerate(text):
+        chars.append(
+            CharInfo(
+                text=ch,
+                font=fonts[i],
+                size=12.0,
+                color=0,
+                bbox=(float(i), 0.0, float(i + 1), 12.0),
+                page=0,
+                block=0,
+                line=0,
+                span=0 if i < 2 else 1,
+                char_index=i,
+            )
+        )
+    return DocumentIndex(
+        path="mem://style",
+        fingerprint="style",
+        page_count=1,
+        page_sizes=[(100.0, 20.0)],
+        chars=chars,
+        spans=[],
+        raw_text=text,
+        stream_map=list(range(len(text))),
+    )
+
+
+def test_style_font_is_a_match_boundary():
+    idx = _index_styled_run()
+    style = StyleFilter(fonts=["Song"])
+    opts = NormalizeOptions(strip_whitespace=True, collapse_single_newlines=True)
+    hits = search(
+        idx,
+        SearchQuery(pattern=".+", is_regex=True, normalize=opts, dotall=True),
+        max_hits=None,
+        style=style,
+    ).hits
+    assert [h.text for h in hits] == ["宋宋"]
+    crossed = search(
+        idx,
+        SearchQuery(pattern="宋黑", is_regex=False),
+        max_hits=None,
+        style=style,
+    ).hits
+    assert crossed == []
+    open_match = search(
+        idx, SearchQuery(pattern="宋黑", is_regex=False), max_hits=None
+    ).hits
+    assert [h.text for h in open_match] == ["宋黑"]
+
+
+def _index_two_pages() -> DocumentIndex:
+    chars: list[CharInfo] = []
+    for i, ch in enumerate("AAA"):
+        chars.append(
+            CharInfo(
+                text=ch,
+                font="Test",
+                size=12.0,
+                color=0,
+                bbox=(float(i), 0.0, float(i + 1), 12.0),
+                page=0,
+                block=0,
+                line=0,
+                span=0,
+                char_index=i,
+            )
+        )
+    for j, ch in enumerate("BBB"):
+        i = 3 + j
+        chars.append(
+            CharInfo(
+                text=ch,
+                font="Test",
+                size=12.0,
+                color=0,
+                bbox=(float(j), 0.0, float(j + 1), 12.0),
+                page=1,
+                block=0,
+                line=0,
+                span=0,
+                char_index=i,
+            )
+        )
+    raw = "AAA\n\nBBB"
+    stream_map = [0, 1, 2, -1, -1, 3, 4, 5]
+    return DocumentIndex(
+        path="mem://pages",
+        fingerprint="pages",
+        page_count=2,
+        page_sizes=[(100.0, 20.0), (100.0, 20.0)],
+        chars=chars,
+        spans=[],
+        raw_text=raw,
+        stream_map=stream_map,
+    )
+
+
+def _index_spaced_title_and_body() -> DocumentIndex:
+    """Title glyphs on one band with ``\\n`` between; body wraps to the next line."""
+    # 小橘灯 on y≈0 with large gaps; then body 春… on next line.
+    title = "小橘灯"
+    body = "春节"
+    chars: list[CharInfo] = []
+    raw_parts: list[str] = []
+    stream_map: list[int] = []
+    for i, ch in enumerate(title):
+        if i:
+            raw_parts.append("\n")
+            stream_map.append(-1)
+        chars.append(
+            CharInfo(
+                text=ch,
+                font="Title",
+                size=19.0,
+                color=0,
+                bbox=(float(i * 40), 0.0, float(i * 40 + 19), 19.0),
+                page=0,
+                block=0,
+                line=i,
+                span=0,
+                char_index=i,
+            )
+        )
+        raw_parts.append(ch)
+        stream_map.append(i)
+    raw_parts.append("\n")
+    stream_map.append(-1)
+    base = len(title)
+    for j, ch in enumerate(body):
+        i = base + j
+        chars.append(
+            CharInfo(
+                text=ch,
+                font="Body",
+                size=14.0,
+                color=0,
+                bbox=(float(j * 14), 40.0, float(j * 14 + 14), 54.0),
+                page=0,
+                block=1,
+                line=0,
+                span=0,
+                char_index=i,
+            )
+        )
+        raw_parts.append(ch)
+        stream_map.append(i)
+    text = "".join(raw_parts)
+    return DocumentIndex(
+        path="mem://spaced",
+        fingerprint="spaced",
+        page_count=1,
+        page_sizes=[(400.0, 100.0)],
+        chars=chars,
+        spans=[],
+        raw_text=text,
+        stream_map=stream_map,
+    )
+
+
+def _index_single_column() -> DocumentIndex:
+    """Vertical column: one glyph per PyMuPDF line, shared x."""
+    text_chars = "上下"
+    chars: list[CharInfo] = []
+    raw_parts: list[str] = []
+    stream_map: list[int] = []
+    for i, ch in enumerate(text_chars):
+        if i:
+            raw_parts.append("\n")
+            stream_map.append(-1)
+        chars.append(
+            CharInfo(
+                text=ch,
+                font="Col",
+                size=16.0,
+                color=0,
+                bbox=(10.0, float(i * 20), 26.0, float(i * 20 + 16)),
+                page=0,
+                block=0,
+                line=i,
+                span=0,
+                char_index=i,
+            )
+        )
+        raw_parts.append(ch)
+        stream_map.append(i)
+    text = "".join(raw_parts)
+    return DocumentIndex(
+        path="mem://col",
+        fingerprint="col",
+        page_count=1,
+        page_sizes=[(100.0, 80.0)],
+        chars=chars,
+        spans=[],
+        raw_text=text,
+        stream_map=stream_map,
+    )
+
+
+def test_row_col_breaks_join_spaced_title_but_not_body_wrap():
+    idx = _index_spaced_title_and_body()
+    # Default: collapse_row_col_breaks on, soft wraps off.
+    hits = search(
+        idx, SearchQuery(pattern="小橘灯", is_regex=False), max_hits=None
+    ).hits
+    assert [h.text for h in hits] == ["小橘灯"]
+
+    off = NormalizeOptions(collapse_row_col_breaks=False)
+    assert (
+        search(
+            idx,
+            SearchQuery(pattern="小橘灯", is_regex=False, normalize=off),
+            max_hits=None,
+        ).hits
+        == []
+    )
+
+    # .+ stops at the real wrap into the body.
+    opts = NormalizeOptions(strip_whitespace=True, collapse_row_col_breaks=True)
+    broad = search(
+        idx,
+        SearchQuery(pattern=".+", is_regex=True, normalize=opts),
+        max_hits=None,
+    ).hits
+    assert [h.text for h in broad] == ["小橘灯", "春节"]
+
+
+def test_row_col_breaks_join_single_column():
+    idx = _index_single_column()
+    hits = search(
+        idx, SearchQuery(pattern="上下", is_regex=False), max_hits=None
+    ).hits
+    assert [h.text for h in hits] == ["上下"]
+    off = NormalizeOptions(collapse_row_col_breaks=False)
+    assert (
+        search(
+            idx,
+            SearchQuery(pattern="上下", is_regex=False, normalize=off),
+            max_hits=None,
+        ).hits
+        == []
+    )
+
+
+def test_page_range_is_a_match_boundary_even_across_pages():
+    idx = _index_two_pages()
+    opts = NormalizeOptions(
+        strip_whitespace=True,
+        collapse_single_newlines=True,
+        ignore_page_breaks=True,
+    )
+    limited = search(
+        idx,
+        SearchQuery(pattern=".+", is_regex=True, normalize=opts, dotall=True),
+        max_hits=None,
+        page_from=0,
+        page_to=0,
+    ).hits
+    assert [h.text for h in limited] == ["AAA"]
+    assert limited[0].char_end == 3
+    missing = search(
+        idx,
+        SearchQuery(pattern="BBB", is_regex=False, normalize=opts),
+        max_hits=None,
+        page_from=0,
+        page_to=0,
+    ).hits
+    assert missing == []
+    spanned = search(
+        idx,
+        SearchQuery(pattern="AAABBB", is_regex=False, normalize=opts, dotall=True),
+        max_hits=None,
+        page_from=0,
+        page_to=0,
+    ).hits
+    assert spanned == []

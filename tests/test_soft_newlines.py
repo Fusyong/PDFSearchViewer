@@ -90,7 +90,7 @@ def _wrap_index(*lines: str):
 
 
 def test_dot_star_matches_across_soft_wrap():
-    """忽略单个换行: Hello.*world crosses a wrap-only gap; Hello.+world needs a real char."""
+    """忽略单个换行符: Hello.*world crosses a wrap-only gap; Hello.+world needs a real char."""
     idx = _wrap_index("Hello", "world")
     assert "\n" in idx.raw_text
 

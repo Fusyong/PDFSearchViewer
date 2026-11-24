@@ -30,7 +30,7 @@ class SettingsDialog(QDialog):
         self.max_hits.setSingleStep(100)
         self.max_hits.setValue(self._prefs.max_hits)
         self.max_hits.setToolTip(
-            "检索时，在当前样式/坐标/页码过滤之后最多保留多少处命中。"
+            "一次搜索最多保留多少处命中。样式、坐标、页码范围在匹配时已经生效。"
             "超出则截断并提示，以免界面卡死。"
         )
         form.addRow("命中上限", self.max_hits)

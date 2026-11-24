@@ -13,11 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import get_type_hints
 
-from .models import RegionScope, StyleMatchMode
+from .models import RegionScope
 
 _VERSION = 1
 _INVALID_STEM = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_MATCH_MODES = {mode.value for mode in StyleMatchMode}
 _REGION_SCOPES = {scope.value for scope in RegionScope}
 
 # Fields the user can change. Name, note, and storage flags are not parameters.
@@ -26,6 +25,7 @@ PARAM_FIELDS: tuple[str, ...] = (
     "is_regex",
     "case_insensitive",
     "whole_word",
+    "collapse_row_col_breaks",
     "dotall",
     "ignore_page_breaks",
     "strip_whitespace",
@@ -34,7 +34,6 @@ PARAM_FIELDS: tuple[str, ...] = (
     "size_min",
     "size_max",
     "colors",
-    "match_mode",
     "use_region",
     "region_scope",
     "region_left_x0",
@@ -55,16 +54,16 @@ FIELD_LABELS: dict[str, str] = {
     "is_regex": "正则表达式",
     "case_insensitive": "忽略大小写",
     "whole_word": "整词匹配",
-    "dotall": "忽略单个换行",
+    "collapse_row_col_breaks": "忽略行列内换行符",
+    "dotall": "忽略单个换行符",
     "ignore_page_breaks": "忽略换页符",
     "strip_whitespace": "忽略空白",
-    "use_style": "启用样式过滤",
+    "use_style": "限定样式",
     "fonts": "字体",
     "size_min": "字号 ≥",
     "size_max": "字号 ≤",
     "colors": "字色",
-    "match_mode": "匹配方式",
-    "use_region": "启用坐标过滤",
+    "use_region": "限定坐标",
     "region_scope": "坐标作用",
     "region_left_x0": "左页 x0",
     "region_left_y0": "左页 y0",
@@ -74,7 +73,7 @@ FIELD_LABELS: dict[str, str] = {
     "region_right_y0": "右页 y0",
     "region_right_x1": "右页 x1",
     "region_right_y1": "右页 y1",
-    "use_page_range": "页码过滤",
+    "use_page_range": "限定页码",
     "page_from": "页码从",
     "page_to": "页码到",
 }
@@ -84,14 +83,6 @@ REGION_SCOPE_LABELS: tuple[tuple[str, str], ...] = (
     ("书籍（左双右单）", RegionScope.BOOK.value),
     ("对页（1|2、3|4…）", RegionScope.FACING.value),
 )
-
-MATCH_MODE_LABELS: tuple[tuple[str, str], ...] = (
-    ("多数字符", StyleMatchMode.MAJORITY.value),
-    ("首个 span", StyleMatchMode.FIRST_SPAN.value),
-    ("全部字符", StyleMatchMode.ALL.value),
-    ("任一字符", StyleMatchMode.ANY.value),
-)
-
 
 def _resolved_field_types() -> dict[str, type]:
     hints = get_type_hints(CheckParams)
@@ -108,7 +99,8 @@ class CheckParams:
     is_regex: bool = True
     case_insensitive: bool = True
     whole_word: bool = False
-    dotall: bool = True
+    collapse_row_col_breaks: bool = True
+    dotall: bool = False
     ignore_page_breaks: bool = False
     strip_whitespace: bool = True
     use_style: bool = False
@@ -116,7 +108,6 @@ class CheckParams:
     size_min: float = 0.0
     size_max: float = 0.0
     colors: str = ""
-    match_mode: str = StyleMatchMode.MAJORITY.value
     use_region: bool = False
     region_scope: str = RegionScope.GLOBAL.value
     region_left_x0: float = 0.0
@@ -394,8 +385,6 @@ def _coerce(key: str, value: object) -> object | None:
             return None
         return float(value)
     if not isinstance(value, str):
-        return None
-    if key == "match_mode" and value not in _MATCH_MODES:
         return None
     if key == "region_scope" and value not in _REGION_SCOPES:
         return None

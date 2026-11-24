@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections import defaultdict
-
 from PySide6.QtCore import QEvent, Qt, Signal, QRect, QSize
 from PySide6.QtGui import QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
@@ -162,9 +160,13 @@ class HitGrid(QScrollArea):
         return self._filter_ids
 
     def visible_hits(self) -> list[Hit]:
+        """Hits to show, in match order (``hit_id``)."""
         if self._filter_ids is None:
-            return list(self._hits)
-        return [h for h in self._hits if h.hit_id in self._filter_ids]
+            hits = list(self._hits)
+        else:
+            hits = [h for h in self._hits if h.hit_id in self._filter_ids]
+        hits.sort(key=lambda h: h.hit_id)
+        return hits
 
     def get_hit(self, hit_id: int) -> Hit | None:
         for h in self._hits:
@@ -209,36 +211,19 @@ class HitGrid(QScrollArea):
         )
 
     def _rebuild_book(self, hits: list[Hit]) -> None:
-        """Two columns: left = even display page, right = left + 1; empty if no hit."""
-        by_spread: dict[int, tuple[list[Hit], list[Hit]]] = defaultdict(lambda: ([], []))
-        for hit in hits:
+        """Two columns: even display left, odd right. One hit per row, match order."""
+        for row, hit in enumerate(hits):
             disp = to_display_page(hit.page, self._page_offset)
-            left = spread_left_page(disp)
-            left_hits, right_hits = by_spread[left]
-            if disp % 2 == 0:
-                left_hits.append(hit)
-            else:
-                right_hits.append(hit)
-
-        row = 0
-        for left_page in sorted(by_spread.keys()):
-            left_hits, right_hits = by_spread[left_page]
+            left_page = spread_left_page(disp)
             right_page = left_page + 1
-            n = max(len(left_hits), len(right_hits), 1)
-            for i in range(n):
-                if i < len(left_hits):
-                    hit = left_hits[i]
-                    self._place(self._make_tile(hit), row, 0, hit.hit_id)
-                else:
-                    # page 0 means "no verso" (e.g. before page 1)
-                    slot_page = left_page if left_page >= 1 else None
-                    self._place(self._empty_slot(slot_page), row, 0)
-                if i < len(right_hits):
-                    hit = right_hits[i]
-                    self._place(self._make_tile(hit), row, 1, hit.hit_id)
-                else:
-                    self._place(self._empty_slot(right_page), row, 1)
-                row += 1
+            if disp % 2 == 0:
+                self._place(self._make_tile(hit), row, 0, hit.hit_id)
+                self._place(self._empty_slot(right_page), row, 1)
+            else:
+                # page 0 means "no verso" (e.g. before page 1)
+                slot_page = left_page if left_page >= 1 else None
+                self._place(self._empty_slot(slot_page), row, 0)
+                self._place(self._make_tile(hit), row, 1, hit.hit_id)
 
     def _rebuild_linear(self, hits: list[Hit]) -> None:
         lanes = max(1, self._camera.columns)
@@ -309,6 +294,23 @@ class HitGrid(QScrollArea):
         self._install_key_filter()
 
     def _move_selection(self, d_row: int, d_col: int) -> None:
+        # Book layout is one hit per row in match order; arrows follow that order
+        # so Left/Right are not stranded on empty facing pages.
+        if self._camera.view_mode == ViewMode.BOOK:
+            if d_row == 0 and d_col == 0:
+                return
+            ids = [h.hit_id for h in self.visible_hits()]
+            if not ids:
+                return
+            forward = d_row > 0 or d_col > 0
+            if self._selected is None or self._selected not in ids:
+                self._select(ids[0] if forward else ids[-1])
+                return
+            index = ids.index(self._selected)
+            nxt_i = index + (1 if forward else -1)
+            if 0 <= nxt_i < len(ids):
+                self._select(ids[nxt_i])
+            return
         current = self._cell_of.get(self._selected) if self._selected is not None else None
         nxt = next_hit_in_direction(self._cells, current, d_row, d_col)
         if nxt is None or nxt == self._selected:

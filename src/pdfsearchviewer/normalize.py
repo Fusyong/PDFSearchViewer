@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 
-from .models import NormalizeOptions
+from .models import CharInfo, NormalizeOptions
+
+# Same row / column if centers differ by at most this fraction of the larger size.
+_ROW_COL_ALIGN = 0.5
 
 # Fullwidth digits ０-９ -> 0-9
 _FULLWIDTH_DIGIT_TRANS = str.maketrans(
@@ -14,6 +18,8 @@ _DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\-]+")
 
 # Soft wrap placeholder: matched by ``.``; stripped when folding for literal search.
 SOFT_BREAK_MARK = "\u200b"
+# Match-bound barrier. ``.`` does not match it, and「忽略换页符」does not remove it.
+RANGE_BARRIER = "\uE000"
 
 
 def is_whitespace_char(ch: str) -> bool:
@@ -66,9 +72,91 @@ def fold_soft_break_marks(
     return "".join(out_chars), out_map
 
 
-# One real character, allowing soft-wrap marks before it. Does not match
-# page barriers (``\n``) or count a soft-wrap mark alone as ``.``.
-_DOT_REAL_CHAR = f"(?:{SOFT_BREAK_MARK}*[^{SOFT_BREAK_MARK}\n])"
+def _char_center(ch: CharInfo) -> tuple[float, float]:
+    x0, y0, x1, y1 = ch.bbox
+    return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+
+def same_row_or_column(a: CharInfo, b: CharInfo) -> bool:
+    """True when *a* and *b* share a horizontal band or a vertical column."""
+    if a.page != b.page:
+        return False
+    ax, ay = _char_center(a)
+    bx, by = _char_center(b)
+    tol = _ROW_COL_ALIGN * max(a.size, b.size, 1.0)
+    return abs(ay - by) <= tol or abs(ax - bx) <= tol
+
+
+def _glyph_at(
+    stream_map: Sequence[int],
+    chars: Sequence[CharInfo],
+    start: int,
+    step: int,
+) -> CharInfo | None:
+    """Walk *stream_map* from *start* by *step* until a real glyph is found."""
+    i = start
+    n = len(stream_map)
+    while 0 <= i < n:
+        ci = stream_map[i]
+        if 0 <= ci < len(chars):
+            return chars[ci]
+        i += step
+    return None
+
+
+def drop_row_col_breaks(
+    raw_text: str,
+    stream_map: Sequence[int],
+    chars: Sequence[CharInfo],
+) -> tuple[str, list[int]]:
+    """Remove lone newlines that only separate glyphs in the same row or column.
+
+    Wide letter-spacing and single-column runs often become one PyMuPDF line per
+    glyph, so the indexer inserts ``\\n`` between them. Those are not real wraps:
+    drop them so「小橘灯」joins without「忽略单个换行符」. True soft wraps (next
+    line, next column) and page barriers (``\\n\\n+``) stay.
+    """
+    if len(raw_text) != len(stream_map):
+        return raw_text, list(stream_map)
+
+    out_chars: list[str] = []
+    out_map: list[int] = []
+    i = 0
+    n = len(raw_text)
+    while i < n:
+        ch = raw_text[i]
+        if ch != "\n":
+            out_chars.append(ch)
+            out_map.append(stream_map[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < n and raw_text[j] == "\n":
+            j += 1
+        if j - i >= 2:
+            for k in range(i, j):
+                out_chars.append(raw_text[k])
+                out_map.append(stream_map[k])
+            i = j
+            continue
+        prev_ch = _glyph_at(stream_map, chars, i - 1, -1)
+        next_ch = _glyph_at(stream_map, chars, i + 1, 1)
+        if (
+            prev_ch is not None
+            and next_ch is not None
+            and same_row_or_column(prev_ch, next_ch)
+        ):
+            i = j
+            continue
+        out_chars.append("\n")
+        out_map.append(stream_map[i])
+        i = j
+    return "".join(out_chars), out_map
+
+
+def _class_literal(chars: str) -> str:
+    """Escape characters that would change meaning inside a ``[^...]`` class."""
+    return "".join("\\" + ch if ch in r"\]^-" else ch for ch in chars)
 
 
 def _take_quantifier(pattern: str, i: int) -> tuple[str, int]:
@@ -94,8 +182,28 @@ def _take_quantifier(pattern: str, i: int) -> tuple[str, int]:
     return "", i
 
 
-def _rewrite_unescaped_dots(pattern: str, *, replace: bool) -> tuple[str, bool]:
-    """Walk ``pattern``; optionally replace metacharacter ``.`` outside classes."""
+def _rewrite_unescaped_dots(
+    pattern: str,
+    *,
+    replace: bool,
+    allow_soft: bool = True,
+    extra_excluded: str = "",
+) -> tuple[str, bool]:
+    """Walk ``pattern``; optionally replace metacharacter ``.`` outside classes.
+
+    ``allow_soft`` keeps the soft-wrap placeholder consumable around a real
+    character. ``extra_excluded`` (for example a match-bound barrier) is also
+    kept out of ``.``. A newline is always excluded, matching ``re`` without
+    ``DOTALL``.
+    """
+    excluded = "\n" + _class_literal(extra_excluded)
+    if allow_soft:
+        excluded = SOFT_BREAK_MARK + excluded
+        atom = f"(?:{SOFT_BREAK_MARK}*[^{excluded}])"
+        trail = SOFT_BREAK_MARK + "*"
+    else:
+        atom = f"[^{excluded}]"
+        trail = ""
     out: list[str] = []
     found = False
     i = 0
@@ -128,10 +236,10 @@ def _rewrite_unescaped_dots(pattern: str, *, replace: bool) -> tuple[str, bool]:
                 continue
             quant, i = _take_quantifier(pattern, i)
             if quant:
-                # Allow trailing soft marks so ``.*`` can bridge a wrap-only gap.
-                out.append(f"(?:{_DOT_REAL_CHAR}){quant}{SOFT_BREAK_MARK}*")
+                # Trailing soft marks let ``.*`` bridge a wrap-only gap.
+                out.append(f"(?:{atom}){quant}{trail}")
             else:
-                out.append(_DOT_REAL_CHAR)
+                out.append(atom)
             continue
         out.append(ch)
         i += 1
@@ -143,15 +251,28 @@ def regex_has_unescaped_dot(pattern: str) -> bool:
     return _rewrite_unescaped_dots(pattern, replace=False)[1]
 
 
-def rewrite_dot_for_soft_breaks(pattern: str) -> str:
+def rewrite_dot_for_soft_breaks(pattern: str, *, extra_excluded: str = "") -> str:
     """Make ``.`` require a real character; soft-wrap marks alone do not count.
 
     Soft wraps are stored as ``SOFT_BREAK_MARK``. A bare ``.`` would otherwise
     match that mark alone, so patterns like ``假.`` report hits that are only
     「假」. Quantified forms (``.*`` / ``.+``) also absorb trailing marks so a
     wrap-only gap can still be crossed with ``.*``.
+    ``extra_excluded`` lists more characters ``.`` must not match.
     """
-    return _rewrite_unescaped_dots(pattern, replace=True)[0]
+    return _rewrite_unescaped_dots(
+        pattern, replace=True, allow_soft=True, extra_excluded=extra_excluded
+    )[0]
+
+
+def rewrite_dot_for_range_barriers(pattern: str) -> str:
+    """Make ``.`` match one character, but not a newline or a match-bound barrier."""
+    return _rewrite_unescaped_dots(
+        pattern,
+        replace=True,
+        allow_soft=False,
+        extra_excluded=RANGE_BARRIER,
+    )[0]
 
 
 def build_normalized_stream(
@@ -166,15 +287,18 @@ def build_normalized_stream(
 
     strip_whitespace (忽略空白): drop spaces / tabs / ideographic space, not ``\\n``.
 
-    collapse_single_newlines (忽略单个换行): turn a lone ``\\n`` into
+    collapse_single_newlines (忽略单个换行符): turn a lone ``\\n`` into
     ``SOFT_BREAK_MARK`` so ``.`` / ``.+`` / ``.*`` can still consume the gap;
     keep one real ``\\n`` for ``\\n\\n+`` (page / blank-line barrier) unless
     ignore_page_breaks is on. Literal searches fold the mark away in ``search``.
 
     ignore_page_breaks (忽略换页符): drop ``\\n\\n+`` barriers so matches can
     cross pages. Default off.
+
+    collapse_row_col_breaks is applied in ``search`` before this function.
     """
-    if not options.any_enabled():
+    stream_options = replace(options, collapse_row_col_breaks=False)
+    if not stream_options.any_enabled():
         return raw_text, list(range(len(raw_text)))
 
     norm_chars: list[str] = []

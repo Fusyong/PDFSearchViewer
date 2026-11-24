@@ -537,8 +537,9 @@ class PageView(QWidget):
         self.btn_region.setText("框选坐标")
         self.btn_region.setCheckable(True)
         self.btn_region.setToolTip(
-            "拖出矩形作为坐标过滤。单页：对全部页有效；书籍/对页：只写入本侧，"
-            "对侧需另行框选。完成后可拖动手柄调整，并与左侧「坐标过滤」联动。"
+            "拖出矩形作为坐标范围。单页：对全部页有效；书籍/对页：只写入本侧，"
+            "对侧需另行框选。完成后可拖动手柄调整，并与左侧「坐标范围」联动。"
+            "松开后重新搜索。"
         )
         self.btn_region.toggled.connect(lambda on: self._toggle_pick(PickMode.REGION, on))
         bar.addWidget(self.btn_region)

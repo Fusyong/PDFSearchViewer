@@ -61,10 +61,16 @@ def group_hits(hits: list[Hit], by: str) -> list[StatGroup]:
         labels[key] = label
 
     groups = [
-        StatGroup(key=k, label=labels[k], count=len(ids), hit_ids=ids)
+        StatGroup(
+            key=k,
+            label=labels[k],
+            count=len(ids),
+            hit_ids=sorted(ids),
+        )
         for k, ids in buckets.items()
     ]
-    groups.sort(key=lambda g: (-g.count, g.label))
+    # Same order as the hit grid: by the earliest match in each group.
+    groups.sort(key=lambda g: g.hit_ids[0] if g.hit_ids else 0)
     return groups
 
 

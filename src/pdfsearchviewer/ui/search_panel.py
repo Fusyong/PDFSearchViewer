@@ -31,7 +31,6 @@ from ..models import (
     RegionScope,
     SearchQuery,
     StyleFilter,
-    StyleMatchMode,
 )
 from ..normalize import color_to_hex, parse_hex_color
 from ..page_numbers import to_display_page, to_pdf_page
@@ -71,7 +70,7 @@ class PatternBox(QComboBox):
 
 class SearchPanel(QWidget):
     search_requested = Signal(object)  # SearchQuery — text search only
-    filters_changed = Signal()  # presentation filters (style / region / page)
+    filters_changed = Signal()  # style / region / page bounds; caller searches again
     batch_open_requested = Signal()
     batch_rerun_requested = Signal()
     batch_filter_changed = Signal()
@@ -109,11 +108,18 @@ class SearchPanel(QWidget):
         self.whole_word.setToolTip(
             "匹配两侧不能是英文字母、数字或下划线（便于整词搜英文/编号；连续汉字中仍可命中）。"
         )
-        self.dotall = QCheckBox("忽略单个换行")
-        self.dotall.setChecked(True)
+        self.collapse_row_col = QCheckBox("忽略行列内换行符")
+        self.collapse_row_col.setChecked(True)
+        self.collapse_row_col.setToolTip(
+            "同一横行（字距很大时每字被拆成一行）或同一纵列内的换行不阻断匹配。"
+            "真正折到下一行或下一列的软换行仍保留，除非勾选「忽略单个换行符」。"
+        )
+        self.dotall = QCheckBox("忽略单个换行符")
+        self.dotall.setChecked(False)
         self.dotall.setToolTip(
             "软换行不阻断匹配：字面量可跨行拼接，.* / .+ 也可跨过单个换行；"
             "空行 / 换页仍保留为分隔，除非勾选「忽略换页符」。"
+            "与「忽略行列内换行符」不同：本项会跨过正文折行。"
         )
         self.ignore_page_breaks = QCheckBox("忽略换页符")
         self.ignore_page_breaks.setChecked(False)
@@ -133,17 +139,23 @@ class SearchPanel(QWidget):
         opts.addWidget(self.case_insensitive)
         opts.addWidget(self.whole_word)
         opts.addWidget(self.strip_ws)
+        opts.addWidget(self.collapse_row_col)
         opts.addWidget(self.dotall)
         opts.addWidget(self.ignore_page_breaks)
 
-        style_box = QGroupBox("样式过滤")
+        style_box = QGroupBox("样式范围")
         form = QFormLayout(style_box)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setLabelAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        self.use_style = QCheckBox("启用样式过滤")
+        self.use_style = QCheckBox("限定样式")
+        self.use_style.setToolTip(
+            "只在符合字体、字号、字色的文字上匹配。几项都填写时须同时满足。"
+            "字体、字色各自可以写多个，满足其一即可。"
+            "范围外的文字不参与匹配，表达式也不能跨过。修改后会重新搜索。"
+        )
         self.font_edit = QLineEdit()
         self.font_edit.setPlaceholderText("字体名子串，逗号分隔")
         fit_field(self.font_edit, "Times New Roman")
@@ -160,19 +172,11 @@ class SearchPanel(QWidget):
         self.color_edit = QLineEdit()
         self.color_edit.setPlaceholderText("如 #000000，逗号分隔")
         fit_field(self.color_edit, "#000000")
-        self.match_mode = QComboBox()
-        self.match_mode.addItem("多数字符", StyleMatchMode.MAJORITY.value)
-        self.match_mode.addItem("首个 span", StyleMatchMode.FIRST_SPAN.value)
-        self.match_mode.addItem("全部字符", StyleMatchMode.ALL.value)
-        self.match_mode.addItem("任一字符", StyleMatchMode.ANY.value)
-        self.match_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.match_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._style_widgets = (
             self.font_edit,
             self.size_min,
             self.size_max,
             self.color_edit,
-            self.match_mode,
         )
         for w in self._style_widgets:
             w.setEnabled(False)
@@ -182,14 +186,15 @@ class SearchPanel(QWidget):
         form.addRow("字号 ≥", self.size_min)
         form.addRow("字号 ≤", self.size_max)
         form.addRow("字色", self.color_edit)
-        form.addRow("匹配方式", self.match_mode)
 
-        region_box = QGroupBox("坐标过滤")
+        region_box = QGroupBox("坐标范围")
         region_outer = QVBoxLayout(region_box)
-        self.use_region = QCheckBox("启用坐标过滤")
+        self.use_region = QCheckBox("限定坐标")
         self.use_region.setToolTip(
-            "单页浏览框选：坐标对全部页有效（左右栏同步）。"
-            "书籍/对页框选：只写入本侧；对侧需另行框选。"
+            "只匹配字符中心落在矩形内的文字。"
+            "范围外的文字不参与匹配，表达式也不能跨过。"
+            "单页浏览：对全部页有效（左右栏同步）。"
+            "书籍或对页：只写入本侧，对侧需另行框选。修改后会重新搜索。"
         )
         self._region_scope = RegionScope.GLOBAL
         self.region_left_x0 = QDoubleSpinBox()
@@ -275,7 +280,11 @@ class SearchPanel(QWidget):
         fit_field(self.page_to, "-0000")
         self._page_count = 0
         self._default_page_to: int | None = None
-        self.use_page_range = QCheckBox("过滤")
+        self.use_page_range = QCheckBox("限定页码")
+        self.use_page_range.setToolTip(
+            "只在从…到…的图书页码上匹配。"
+            "范围外的页不参与匹配，表达式也不能跨过。修改后会重新搜索。"
+        )
         page_row.addWidget(self.use_page_range)
         page_row.addWidget(QLabel("从"))
         page_row.addWidget(self.page_from)
@@ -335,7 +344,7 @@ class SearchPanel(QWidget):
         self._bind_enter_actions()
 
     def _bind_enter_actions(self) -> None:
-        """Enter in a filter field applies that filter immediately."""
+        """Enter in a bound field searches again with that value."""
         apply_filters = self.filters_changed.emit
         for widget in (
             self.font_edit,
@@ -363,9 +372,6 @@ class SearchPanel(QWidget):
             w.valueChanged.connect(lambda *_: self.filters_changed.emit())
         self.font_edit.editingFinished.connect(self.filters_changed.emit)
         self.color_edit.editingFinished.connect(self.filters_changed.emit)
-        self.match_mode.currentIndexChanged.connect(
-            lambda *_: self.filters_changed.emit()
-        )
 
     def set_page_count(self, page_count: int) -> None:
         """Remember document length; set page-range end to last display page."""
@@ -431,7 +437,7 @@ class SearchPanel(QWidget):
         scope: RegionScope | str | None = None,
         apply: bool = False,
     ) -> None:
-        """Fill region filter from a picked PDF-coordinate box.
+        """Fill the coordinate range from a picked PDF-coordinate box.
 
         *side*: ``\"left\"`` / ``\"right\"`` / ``\"both\"`` (single-page → all pages).
         """
@@ -531,15 +537,16 @@ class SearchPanel(QWidget):
     def apply_check(self, params: CheckParams) -> None:
         """Copy a check onto the panel. Page offset stays with the open book.
 
-        Page-from / page-to are written only when the check turns page filtering
-        on. An unchecked range would otherwise replace the document's last page
-        with the unused default of 1.
+        Page-from / page-to are written only when the check turns the page
+        range on. An unchecked range would otherwise replace the document's
+        last page with the unused default of 1.
         """
         widgets = (
             self.pattern,
             self.is_regex,
             self.case_insensitive,
             self.whole_word,
+            self.collapse_row_col,
             self.dotall,
             self.ignore_page_breaks,
             self.strip_ws,
@@ -548,7 +555,6 @@ class SearchPanel(QWidget):
             self.size_min,
             self.size_max,
             self.color_edit,
-            self.match_mode,
             self.use_region,
             *self._region_spins,
             self.use_page_range,
@@ -567,6 +573,7 @@ class SearchPanel(QWidget):
             self.is_regex.setChecked(params.is_regex)
             self.case_insensitive.setChecked(params.case_insensitive)
             self.whole_word.setChecked(params.whole_word)
+            self.collapse_row_col.setChecked(params.collapse_row_col_breaks)
             self.dotall.setChecked(params.dotall)
             self.ignore_page_breaks.setChecked(params.ignore_page_breaks)
             self.strip_ws.setChecked(params.strip_whitespace)
@@ -576,8 +583,6 @@ class SearchPanel(QWidget):
             self.size_min.setValue(params.size_min)
             self.size_max.setValue(params.size_max)
             self.color_edit.setText(params.colors)
-            mode_index = self.match_mode.findData(params.match_mode)
-            self.match_mode.setCurrentIndex(mode_index if mode_index >= 0 else 0)
             self.use_region.setChecked(params.use_region)
             self._on_region_toggled(params.use_region)
             try:
@@ -601,7 +606,7 @@ class SearchPanel(QWidget):
                 widget.blockSignals(False)
 
     def build_search_query(self) -> SearchQuery:
-        """Text search only — style / region / page are not included."""
+        """Text options only. Style, region, and page range are match bounds."""
         return SearchQuery(
             pattern=self.pattern.currentText(),
             is_regex=self.is_regex.isChecked(),
@@ -610,17 +615,17 @@ class SearchPanel(QWidget):
             whole_word=self.whole_word.isChecked(),
             normalize=NormalizeOptions(
                 strip_whitespace=self.strip_ws.isChecked(),
+                collapse_row_col_breaks=self.collapse_row_col.isChecked(),
                 collapse_single_newlines=self.dotall.isChecked(),
                 ignore_page_breaks=self.ignore_page_breaks.isChecked(),
             ),
         )
 
-    def presentation_filters(self) -> tuple[StyleFilter, int | None, int | None]:
-        """Style / region / page range for display filtering."""
+    def match_bounds(self) -> tuple[StyleFilter, int | None, int | None]:
+        """Style, region, and page range used as match boundaries."""
         fonts: list[str] = []
         colors: list[int] = []
         size_min = size_max = None
-        match_mode = StyleMatchMode.MAJORITY
         if self.use_style.isChecked():
             fonts = [f.strip() for f in self.font_edit.text().split(",") if f.strip()]
             for part in self.color_edit.text().split(","):
@@ -632,7 +637,6 @@ class SearchPanel(QWidget):
                     colors.append(c)
             size_min = self.size_min.value() if self.size_min.value() > 0 else None
             size_max = self.size_max.value() if self.size_max.value() > 0 else None
-            match_mode = StyleMatchMode(self.match_mode.currentData())
 
         offset = self.page_offset_value()
         page_from = page_to = None
@@ -667,14 +671,13 @@ class SearchPanel(QWidget):
             region_right=right,
             region_scope=scope,
             page_offset=offset,
-            match_mode=match_mode,
         )
         return style, page_from, page_to
 
     def build_query(self) -> SearchQuery:
-        """Full query snapshot (search + presentation filters) for session save."""
+        """Full query snapshot (search plus match bounds) for session save."""
         q = self.build_search_query()
-        style, page_from, page_to = self.presentation_filters()
+        style, page_from, page_to = self.match_bounds()
         q.style = style
         q.page_from = page_from
         q.page_to = page_to
@@ -751,7 +754,7 @@ class SearchPanel(QWidget):
     def update_batch_rows(
         self, title: str, rows: list[tuple[str, str, str]]
     ) -> None:
-        """Refresh labels after presentation filters change. Keeps checkboxes."""
+        """Refresh labels. Keeps checkboxes."""
         self.batch_box.setTitle(title)
         if self.batch_list.count() != len(rows):
             return

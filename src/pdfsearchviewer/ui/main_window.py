@@ -70,6 +70,7 @@ from ..models import (
     DocumentIndex,
     Hit,
     LayoutMode,
+    RegionScope,
     SearchQuery,
     ViewMode,
     default_align_for_view,
@@ -78,7 +79,7 @@ from ..normalize import color_to_hex
 from ..page_numbers import to_display_page
 from ..renderer import PdfRenderSession
 from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
-from ..search_engine import filter_hits, search
+from ..search_engine import search
 from .check_dialog import CheckDialog
 from .fields import fit_field, run_on_return
 from .file_list import FileListPanel
@@ -169,8 +170,9 @@ class MainWindow(QMainWindow):
         self.render_session: PdfRenderSession | None = None
         self.current_search_id: int | None = None
         self._hit_by_id: dict[int, Hit] = {}
-        # Presentation (region-clipped) hits keyed by hit_id for UI focus/tiles.
+        # Hits currently shown (after the batch entry checkboxes).
         self._shown_by_id: dict[int, Hit] = {}
+        self._researching = False
         self._batch_results: list[BatchLineResult] = []
         self._batch_lines: list[tuple[int, str]] = []
         self._batch_path: Path | None = None
@@ -268,10 +270,10 @@ class MainWindow(QMainWindow):
         center_l.setContentsMargins(0, 0, 0, 0)
         center_l.setSpacing(4)
         self.view_mode_combo = QComboBox()
+        self.view_mode_combo.addItem("局部", ViewMode.LOCAL.value)
         self.view_mode_combo.addItem("书籍", ViewMode.BOOK.value)
         self.view_mode_combo.addItem("全宽", ViewMode.FIT_WIDTH.value)
         self.view_mode_combo.addItem("全高", ViewMode.FIT_HEIGHT.value)
-        self.view_mode_combo.addItem("局部", ViewMode.LOCAL.value)
         view_idx = self.view_mode_combo.findData(self.camera.view_mode.value)
         if view_idx >= 0:
             self.view_mode_combo.setCurrentIndex(view_idx)
@@ -917,7 +919,7 @@ class MainWindow(QMainWindow):
                 f"PDFSearchViewer — {len(files)} 个文件，{self.index.page_count} 页"
             )
 
-    def run_search(self, query: SearchQuery) -> None:
+    def run_search(self, query: SearchQuery, *, focus_hits: bool = True) -> None:
         if not self.index:
             QMessageBox.information(self, "提示", "请先打开 PDF")
             return
@@ -926,7 +928,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            style, page_from, page_to = self.search_panel.presentation_filters()
+            style, page_from, page_to = self.search_panel.match_bounds()
             outcome = search(
                 self.index,
                 query,
@@ -942,16 +944,16 @@ class MainWindow(QMainWindow):
             status = None
             if outcome.truncated:
                 status = (
-                    f"命中过多，已按当前过滤条件截至约 {outcome.limit} 处"
-                    "（可收窄检索式，或调整过滤后重新搜索）"
+                    f"命中过多，已达上限约 {outcome.limit} 处"
+                    "（可收窄检索式或范围后重新搜索）"
                 )
-            self._install_hits(outcome.hits, status=status)
+            self._install_hits(outcome.hits, status=status, focus_hits=focus_hits)
             if outcome.truncated:
                 QMessageBox.information(
                     self,
                     "命中过多",
-                    f"在当前样式/坐标/页码过滤下，命中已达上限 {outcome.limit} 处，已截断以免界面卡死。\n"
-                    "可收窄检索式；若改宽了过滤条件，请重新搜索以补全结果。\n"
+                    f"命中已达上限 {outcome.limit} 处，已截断以免界面卡死。\n"
+                    "可收窄检索式或样式、坐标、页码范围后重新搜索。\n"
                     "命中上限可在「编辑 → 设置」中调整。",
                 )
         except ValueError as e:
@@ -959,7 +961,13 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
 
-    def _install_hits(self, hits: list[Hit], *, status: str | None = None) -> None:
+    def _install_hits(
+        self,
+        hits: list[Hit],
+        *,
+        status: str | None = None,
+        focus_hits: bool = True,
+    ) -> None:
         self.detail_bar.clear()
         self.hits = hits
         self._hit_by_id = {h.hit_id: h for h in self.hits}
@@ -968,15 +976,12 @@ class MainWindow(QMainWindow):
         self.hit_grid.set_camera(self.camera)
         self.page_view.set_page_offset(offset)
         self._refresh_presentation(status=status)
-        self.center_tabs.setCurrentWidget(self.hits_tab)
+        if focus_hits:
+            self.center_tabs.setCurrentWidget(self.hits_tab)
 
     def _presentation_hits(self) -> list[Hit]:
-        style, page_from, page_to = self.search_panel.presentation_filters()
-        chars = self.index.chars if self.index else None
-        hits = filter_hits(
-            self.hits, style, page_from, page_to, chars=chars
-        )
-        return self._apply_entry_filter(hits)
+        """Hits to show. Style, region, and page range already shaped the search."""
+        return self._apply_entry_filter(self.hits)
 
     def _apply_entry_filter(self, hits: list[Hit]) -> list[Hit]:
         if not self._batch_results:
@@ -985,7 +990,7 @@ class MainWindow(QMainWindow):
         return [h for h in hits if self._hit_entry.get(h.hit_id) in checked]
 
     def _ui_hit(self, hit_id: int) -> Hit | None:
-        """Prefer the presentation (region-clipped) hit for focus / tiles / detail."""
+        """Prefer the hit as shown (batch entry filter may hide some)."""
         return self._shown_by_id.get(hit_id) or self._hit_by_id.get(hit_id)
 
     def _refresh_presentation(self, status: str | None = None) -> None:
@@ -1042,7 +1047,7 @@ class MainWindow(QMainWindow):
             return
         self._execute_batch()
 
-    def _execute_batch(self) -> None:
+    def _execute_batch(self, *, focus_hits: bool = True) -> None:
         if self._in_batch_run or not self.index or not self._batch_lines:
             return
         template = self.search_panel.build_search_query()
@@ -1065,7 +1070,7 @@ class MainWindow(QMainWindow):
                 return False
             return True
 
-        style, page_from, page_to = self.search_panel.presentation_filters()
+        style, page_from, page_to = self.search_panel.match_bounds()
         self._in_batch_run = True
         try:
             results = run_batch(
@@ -1118,7 +1123,7 @@ class MainWindow(QMainWindow):
                 f"命中过多，仅保留前 {hit_limit} 处"
                 "（请收窄批处理中的检索式）"
             )
-        self._install_hits(combined, status=status)
+        self._install_hits(combined, status=status, focus_hits=focus_hits)
         if truncated:
             QMessageBox.information(
                 self,
@@ -1138,20 +1143,16 @@ class MainWindow(QMainWindow):
         if not self._in_batch_run:
             self._refresh_presentation()
 
-    def _batch_filtered_count(self, entry: BatchLineResult) -> int | None:
+    def _batch_hit_count(self, entry: BatchLineResult) -> int | None:
         if entry.error:
             return None
-        style, page_from, page_to = self.search_panel.presentation_filters()
-        chars = self.index.chars if self.index else None
-        return len(
-            filter_hits(entry.hits, style, page_from, page_to, chars=chars)
-        )
+        return len(entry.hits)
 
     def _batch_view(self) -> tuple[str, list[tuple[str, str, str]]]:
         counts: list[int | None] = []
         rows: list[tuple[str, str, str]] = []
         for entry in self._batch_results:
-            count = self._batch_filtered_count(entry)
+            count = self._batch_hit_count(entry)
             counts.append(count)
             if entry.error:
                 state = "error"
@@ -1265,6 +1266,8 @@ class MainWindow(QMainWindow):
         self.hit_grid.set_page_offset(offset)
         self.page_view.set_page_offset(offset)
         self.detail_bar.set_page_offset(offset)
+        if self._offset_affects_bounds():
+            self._research_for_bounds()
 
     def _on_view_mode_changed(self, *_args) -> None:
         if self._syncing_align:
@@ -1356,11 +1359,11 @@ class MainWindow(QMainWindow):
 
     def _on_style_picked(self, font: str, size: float, color: int) -> None:
         self.search_panel.apply_style_pick(font=font, size=size, color=color, apply=True)
-        if not self.hits and self.search_panel.pattern.currentText().strip():
-            self.run_search(self.search_panel.build_search_query())
-        self.statusBar().showMessage(
-            f"已拾取样式 {font} {size:.1f}pt {color_to_hex(color)} 并过滤"
-        )
+        detail = self.statusBar().currentMessage()
+        message = f"已限定样式范围 {font} {size:.1f}pt {color_to_hex(color)}"
+        if detail and not detail.startswith("已限定"):
+            message = f"{message} · {detail}"
+        self.statusBar().showMessage(message)
 
     def _on_text_picked(self, text: str) -> None:
         self.search_panel.apply_text_pick(text)
@@ -1373,12 +1376,33 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_filters_changed(self) -> None:
-        self._refresh_presentation()
+        self._sync_region_overlay()
+        self._research_for_bounds()
+
+    def _offset_affects_bounds(self) -> bool:
+        """Page offset changes which PDF pages or which spread side is in range."""
+        style, page_from, page_to = self.search_panel.match_bounds()
+        if page_from is not None or page_to is not None:
+            return True
+        return style.has_region_bounds() and style.region_scope != RegionScope.GLOBAL
+
+    def _research_for_bounds(self) -> None:
+        """Style, region, and page range change the match, so search again."""
+        if self._researching or self._in_batch_run or self.index is None:
+            return
+        if self._batch_lines:
+            self._execute_batch(focus_hits=False)
+            return
+        if not self.search_panel.pattern.currentText().strip():
+            return
+        self._researching = True
+        try:
+            self.run_search(self.search_panel.build_search_query(), focus_hits=False)
+        finally:
+            self._researching = False
 
     def _sync_region_overlay(self) -> None:
-        from ..models import RegionScope
-
-        style, _pf, _pt = self.search_panel.presentation_filters()
+        style, _pf, _pt = self.search_panel.match_bounds()
         global_mode = style.region_scope == RegionScope.GLOBAL
         self.page_view.set_filter_regions(
             style.region_left or style.region,
@@ -1392,13 +1416,15 @@ class MainWindow(QMainWindow):
 
     def _on_region_picked(self, region, side: str, layout: str) -> None:
         self.search_panel.apply_region(region, side=side, scope=layout, apply=True)
-        if not self.hits and self.search_panel.pattern.currentText().strip():
-            self.run_search(self.search_panel.build_search_query())
         x0, y0, x1, y1 = region
         side_label = {"both": "全部页", "left": "左页", "right": "右页"}.get(side, side)
-        self.statusBar().showMessage(
-            f"已应用坐标过滤·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
+        detail = self.statusBar().currentMessage()
+        message = (
+            f"已设坐标范围·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
         )
+        if detail and not detail.startswith("已设"):
+            message = f"{message} · {detail}"
+        self.statusBar().showMessage(message)
 
     def _on_mark(self, hit_id: int, mark: str | None) -> None:
         hit = self._hit_by_id.get(hit_id)

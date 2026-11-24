@@ -27,7 +27,6 @@ from pdfsearchviewer.checks import (
     safe_stem,
     save_user_check,
 )
-from pdfsearchviewer.models import StyleMatchMode
 from pdfsearchviewer.page_numbers import to_pdf_page
 from pdfsearchviewer.regex_locale import expand_locale_escapes
 from pdfsearchviewer.ui.check_dialog import CheckDialog
@@ -75,7 +74,6 @@ def test_user_check_roundtrip(tmp_path: Path):
         size_min=10.5,
         size_max=12.0,
         colors="#112233",
-        match_mode=StyleMatchMode.ALL.value,
         use_region=True,
         region_left_x0=1.0,
         region_left_y0=2.5,
@@ -109,7 +107,6 @@ def test_user_check_roundtrip(tmp_path: Path):
         "use_style",
         "fonts",
         "colors",
-        "match_mode",
         "use_region",
         "use_page_range",
         "page_from",
@@ -126,6 +123,7 @@ def test_user_check_roundtrip(tmp_path: Path):
         "note": "",
         "pattern": "a",
         "use_region": True,
+        "match_mode": "all",
         "region_x0": 5,
         "region_y0": 6,
         "region_x1": 7,
@@ -233,8 +231,10 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     assert query.pattern == preset.pattern
     assert query.is_regex
     assert query.case_insensitive
-    assert query.dotall
+    assert not query.dotall
     assert query.normalize.strip_whitespace
+    assert query.normalize.collapse_row_col_breaks
+    assert not query.normalize.collapse_single_newlines
     assert not query.normalize.ignore_page_breaks
     assert not query.whole_word
 
@@ -251,7 +251,6 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
         size_min=10.5,
         size_max=0.0,
         colors="#112233, #00ff00",
-        match_mode=StyleMatchMode.ALL.value,
         use_region=True,
         region_left_x0=1,
         region_left_y0=2,
@@ -276,12 +275,11 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     assert query.normalize.ignore_page_breaks
     assert not query.normalize.strip_whitespace
     assert not query.normalize.collapse_single_newlines
-    style, page_from, page_to = panel.presentation_filters()
+    style, page_from, page_to = panel.match_bounds()
     assert style.fonts == ["宋体", "黑体"]
     assert style.size_min == pytest.approx(10.5)
     assert style.size_max is None
     assert style.colors == [0x112233, 0x00FF00]
-    assert style.match_mode == StyleMatchMode.ALL
     assert style.region == (1.0, 2.0, 30.0, 40.0)
     assert style.region_left == (1.0, 2.0, 30.0, 40.0)
     assert style.region_right == (1.0, 2.0, 30.0, 40.0)
