@@ -94,8 +94,13 @@ def next_hit_in_direction(
 class HitGrid(QScrollArea):
     """Scrollable grid of hit tiles with lazy image filling.
 
-    Arrow keys move the selection to the neighboring hit. Empty cells are
-    skipped, and the selection stops at the edge of the grid.
+    A plain click selects one tile. Ctrl+click adds a tile or removes it
+    from the current group. Arrow keys move to the neighboring hit and
+    leave only that hit selected. Empty cells are skipped, and movement
+    stops at the edge of the grid.
+
+    Checking or clearing the mark on any tile in the group, including the
+    note typed for a new mark, is applied to every tile in the group.
     """
 
     hit_selected = Signal(int)
@@ -124,6 +129,7 @@ class HitGrid(QScrollArea):
         self._camera = CameraSettings()
         self._page_offset = 0
         self._selected: int | None = None
+        self._selected_ids: set[int] = set()
         self._key_filter_installed = False
         self._placeholder = QLabel("暂无命中")
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -199,8 +205,8 @@ class HitGrid(QScrollArea):
         tile.setFixedSize(QSize(self._camera.tile_w + 20, self._camera.tile_h + 60))
         tile.clicked.connect(self._on_tile_clicked)
         tile.double_clicked.connect(self.hit_activated.emit)
-        tile.mark_changed.connect(self.mark_changed.emit)
-        if self._selected == hit.hit_id:
+        tile.mark_changed.connect(self._on_tile_mark)
+        if hit.hit_id in self._selected_ids:
             tile.set_selected(True)
         self._tiles[hit.hit_id] = tile
         return tile
@@ -248,6 +254,7 @@ class HitGrid(QScrollArea):
         self._grid.setRowStretch(0, 0)
         self._grid.setColumnStretch(0, 0)
         hits = self.visible_hits()
+        self._retain_visible_selection(hits)
         if not hits:
             ph = QLabel("暂无命中")
             ph.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -266,19 +273,83 @@ class HitGrid(QScrollArea):
 
         self.request_visible_render()
 
-    def _on_tile_clicked(self, hit_id: int) -> None:
-        self._select(hit_id)
+    def _retain_visible_selection(self, hits: list[Hit]) -> None:
+        alive = {h.hit_id for h in hits}
+        self._selected_ids &= alive
+        if self._selected not in self._selected_ids:
+            self._selected = self._first_selected()
 
-    def _select(self, hit_id: int) -> None:
-        self._selected = hit_id
+    def _first_selected(self) -> int | None:
+        if not self._selected_ids:
+            return None
+        for hit in self.visible_hits():
+            if hit.hit_id in self._selected_ids:
+                return hit.hit_id
+        return min(self._selected_ids)
+
+    def _paint_selection(self) -> None:
         for hid, tile in self._tiles.items():
-            tile.set_selected(hid == hit_id)
+            tile.set_selected(hid in self._selected_ids)
+
+    def _reveal(self, hit_id: int | None) -> None:
+        if hit_id is None:
+            return
         tile = self._tiles.get(hit_id)
         if tile is not None:
             self.ensureWidgetVisible(tile, 24, 24)
+
+    def _on_tile_clicked(self, hit_id: int, ctrl: bool = False) -> None:
+        if ctrl:
+            self._toggle_selected(hit_id)
+        else:
+            self._select(hit_id)
+
+    def _select(self, hit_id: int) -> None:
+        self._selected = hit_id
+        self._selected_ids = {hit_id}
+        self._paint_selection()
+        self._reveal(hit_id)
         # Keep later arrow keys on this grid, including after a click on a tile.
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.hit_selected.emit(hit_id)
+
+    def _toggle_selected(self, hit_id: int) -> None:
+        emit_id: int | None = None
+        if hit_id in self._selected_ids:
+            self._selected_ids.discard(hit_id)
+            if self._selected == hit_id:
+                self._selected = self._first_selected()
+                self._reveal(self._selected)
+                emit_id = self._selected
+        else:
+            self._selected_ids.add(hit_id)
+            self._selected = hit_id
+            self._reveal(hit_id)
+            emit_id = hit_id
+        self._paint_selection()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if emit_id is not None:
+            self.hit_selected.emit(emit_id)
+
+    def _on_tile_mark(self, hit_id: int, mark: str | None) -> None:
+        for hid in self._mark_targets(hit_id):
+            self.mark_changed.emit(hid, mark)
+
+    def _mark_targets(self, hit_id: int) -> list[int]:
+        """Tiles that receive the mark just set on ``hit_id``.
+
+        A group shares the operation only when the tile used is one of
+        the tiles Ctrl+click selected. The used tile comes first; the
+        others follow match order.
+        """
+        if hit_id not in self._selected_ids or len(self._selected_ids) < 2:
+            return [hit_id]
+        rest = [
+            hit.hit_id
+            for hit in self.visible_hits()
+            if hit.hit_id in self._selected_ids and hit.hit_id != hit_id
+        ]
+        return [hit_id, *rest]
 
     def _install_key_filter(self) -> None:
         if self._key_filter_installed:

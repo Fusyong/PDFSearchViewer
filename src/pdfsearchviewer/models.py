@@ -189,13 +189,13 @@ class ViewMode(str, Enum):
     BOOK = "book"  # facing pages: even left, odd right
     FIT_WIDTH = "fit_width"  # full page width (horizontal books)
     FIT_HEIGHT = "fit_height"  # full page height (vertical books)
-    LOCAL = "local"  # fixed window centered on hit; default
+    LOCAL = "local"  # fixed window on the hit; default
 
 
 class AlignMode(str, Enum):
-    LEFT = "left"  # default for book / fit_width
+    LEFT = "left"  # default (book / fit_width / local)
     TOP = "top"  # default for fit_height
-    CENTER = "center"  # default for local
+    CENTER = "center"
 
 
 class LayoutMode(str, Enum):
@@ -206,16 +206,14 @@ class LayoutMode(str, Enum):
 
 
 def default_align_for_view(mode: ViewMode) -> AlignMode:
-    if mode in (ViewMode.BOOK, ViewMode.FIT_WIDTH):
-        return AlignMode.LEFT
     if mode == ViewMode.FIT_HEIGHT:
         return AlignMode.TOP
-    return AlignMode.CENTER
+    return AlignMode.LEFT
 
 
 @dataclass
 class CameraSettings:
-    zoom: float = 2.0
+    zoom: float = 1.0
     margin: float = 12.0
     pan_x: float = 0.0
     pan_y: float = 0.0
@@ -223,5 +221,5 @@ class CameraSettings:
     tile_h: int = 120
     columns: int = 4  # lane count: columns when ROW, rows when COLUMN (ignored in BOOK)
     view_mode: ViewMode = ViewMode.LOCAL
-    align: AlignMode = AlignMode.CENTER
+    align: AlignMode = AlignMode.LEFT
     layout: LayoutMode = LayoutMode.ROW

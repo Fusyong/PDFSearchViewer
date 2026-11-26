@@ -10,6 +10,7 @@ from pdfsearchviewer.models import (
     SearchQuery,
     StyleFilter,
     ViewMode,
+    default_align_for_view,
 )
 from pdfsearchviewer.page_numbers import (
     book_spread,
@@ -151,7 +152,10 @@ def test_clip_rect_book_like_fit_width():
     assert abs(clip.width - page.width) < 1e-6
 
 
-def test_camera_default_is_local_center():
+def test_camera_default_is_local_left():
     cam = CameraSettings()
     assert cam.view_mode == ViewMode.LOCAL
-    assert cam.align == AlignMode.CENTER
+    assert cam.align == AlignMode.LEFT
+    assert cam.zoom == 1.0
+    assert default_align_for_view(ViewMode.LOCAL) == AlignMode.LEFT
+    assert default_align_for_view(ViewMode.FIT_HEIGHT) == AlignMode.TOP

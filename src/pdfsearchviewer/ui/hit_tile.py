@@ -92,7 +92,7 @@ def ask_mark_note(parent=None) -> str:
 
 
 class HitTile(QFrame):
-    clicked = Signal(int)
+    clicked = Signal(int, bool)  # hit_id, ctrl held
     double_clicked = Signal(int)
     mark_changed = Signal(int, object)  # hit_id, str | None
 
@@ -149,7 +149,8 @@ class HitTile(QFrame):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.hit_id)
+            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            self.clicked.emit(self.hit_id, ctrl)
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:

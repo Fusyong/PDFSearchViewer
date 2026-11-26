@@ -172,6 +172,179 @@ def test_book_arrows_follow_match_order(qapp: QApplication):
     qapp.processEvents()
 
 
+def _click(widget, qapp: QApplication, modifier=Qt.KeyboardModifier.NoModifier) -> None:
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton, modifier)
+    qapp.processEvents()
+
+
+def _bordered(grid: HitGrid) -> set[int]:
+    return {hid for hid, tile in grid._tiles.items() if tile.styleSheet()}
+
+
+def _row_grid(qapp: QApplication, hits: list[Hit], columns: int = 4) -> HitGrid:
+    grid = HitGrid()
+    grid.set_camera(
+        CameraSettings(
+            view_mode=ViewMode.FIT_WIDTH,
+            layout=LayoutMode.ROW,
+            columns=columns,
+            tile_w=80,
+            tile_h=40,
+        )
+    )
+    grid.set_hits(hits)
+    _show(grid, qapp)
+    return grid
+
+
+def _close(grid: HitGrid, qapp: QApplication) -> None:
+    grid.close()
+    grid.deleteLater()
+    qapp.processEvents()
+
+
+def test_ctrl_click_toggles_tiles_and_plain_click_replaces(qapp: QApplication):
+    grid = _row_grid(qapp, [_hit(i, i) for i in range(4)])
+    chosen: list[int] = []
+    grid.hit_selected.connect(chosen.append)
+
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[2].image_label, qapp, Qt.KeyboardModifier.ControlModifier)
+    _click(grid._tiles[3], qapp, Qt.KeyboardModifier.ControlModifier)
+    assert grid._selected_ids == {0, 2, 3}
+    assert grid._selected == 3
+    assert _bordered(grid) == {0, 2, 3}
+    assert chosen == [0, 2, 3]
+
+    _click(grid._tiles[2], qapp, Qt.KeyboardModifier.ControlModifier)
+    assert grid._selected_ids == {0, 3}
+    assert grid._selected == 3
+    assert _bordered(grid) == {0, 3}
+    assert chosen == [0, 2, 3]
+
+    _click(grid._tiles[3], qapp, Qt.KeyboardModifier.ControlModifier)
+    assert grid._selected_ids == {0}
+    assert grid._selected == 0
+    assert chosen == [0, 2, 3, 0]
+
+    _click(grid._tiles[0], qapp, Qt.KeyboardModifier.ControlModifier)
+    assert grid._selected_ids == set()
+    assert grid._selected is None
+    assert _bordered(grid) == set()
+    assert chosen == [0, 2, 3, 0]
+
+    _click(grid._tiles[1], qapp)
+    assert grid._selected_ids == {1}
+    assert _bordered(grid) == {1}
+    _close(grid, qapp)
+
+
+def test_arrow_keeps_only_the_tile_it_moves_to(qapp: QApplication):
+    grid = _row_grid(qapp, [_hit(i, i) for i in range(3)], columns=3)
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[2], qapp, Qt.KeyboardModifier.ControlModifier)
+    assert grid._selected == 2
+    _press(grid, Qt.Key.Key_Left, qapp)
+    assert grid._selected_ids == {1}
+    assert _bordered(grid) == {1}
+    _close(grid, qapp)
+
+
+def test_rebuild_keeps_ctrl_selection_and_drops_missing_hits(qapp: QApplication):
+    grid = _row_grid(qapp, [_hit(i, i) for i in range(4)])
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[1], qapp, Qt.KeyboardModifier.ControlModifier)
+    grid.set_hits([_hit(i, i) for i in range(4)])
+    qapp.processEvents()
+    assert grid._selected_ids == {0, 1}
+    assert grid._selected == 1
+    assert _bordered(grid) == {0, 1}
+
+    grid.set_hits([_hit(1, 0), _hit(8, 1)])
+    qapp.processEvents()
+    assert grid._selected_ids == {1}
+    assert grid._selected == 1
+    assert _bordered(grid) == {1}
+    _close(grid, qapp)
+
+
+def _apply_marks(grid: HitGrid):
+    applied: list[tuple[int, object]] = []
+
+    def _apply(hit_id: int, mark) -> None:
+        applied.append((hit_id, mark))
+        grid.update_hit_mark(hit_id, mark)
+
+    grid.mark_changed.connect(_apply)
+    return applied
+
+
+def test_mark_on_one_selected_tile_is_copied_to_the_group(qapp: QApplication, monkeypatch):
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "pdfsearchviewer.ui.hit_tile.ask_mark_note",
+        lambda parent=None: asked.append("ask") or "勘误",
+    )
+    grid = _row_grid(qapp, [_hit(i, i) for i in range(4)])
+    applied = _apply_marks(grid)
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[2], qapp, Qt.KeyboardModifier.ControlModifier)
+    _click(grid._tiles[3], qapp, Qt.KeyboardModifier.ControlModifier)
+    QTest.mouseClick(grid._tiles[2].mark_cb, Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    qapp.processEvents()
+    assert asked == ["ask"]
+    assert applied == [(2, "勘误"), (0, "勘误"), (3, "勘误")]
+    assert grid._selected_ids == {0, 2, 3}
+    for hid in (0, 2, 3):
+        assert grid._tiles[hid].mark_cb.isChecked() is True
+        assert grid.get_hit(hid).mark == "勘误"
+    assert grid._tiles[1].mark_cb.isChecked() is False
+    _close(grid, qapp)
+
+
+def test_clearing_a_mark_clears_the_whole_group(qapp: QApplication, monkeypatch):
+    def _forbidden(parent=None):
+        raise AssertionError("取消标记时不应再询问信息")
+
+    monkeypatch.setattr("pdfsearchviewer.ui.hit_tile.ask_mark_note", _forbidden)
+    hits = [_hit(i, i) for i in range(3)]
+    for hit in hits:
+        hit.mark = "勘误"
+    grid = _row_grid(qapp, hits, columns=3)
+    applied = _apply_marks(grid)
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[1], qapp, Qt.KeyboardModifier.ControlModifier)
+    _click(grid._tiles[2], qapp, Qt.KeyboardModifier.ControlModifier)
+    QTest.mouseClick(grid._tiles[0].mark_cb, Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    qapp.processEvents()
+    assert applied == [(0, None), (1, None), (2, None)]
+    assert all(grid._tiles[i].mark_cb.isChecked() is False for i in range(3))
+    assert all(grid.get_hit(i).mark is None for i in range(3))
+    _close(grid, qapp)
+
+
+def test_mark_outside_the_group_stays_on_that_tile(qapp: QApplication, monkeypatch):
+    monkeypatch.setattr(
+        "pdfsearchviewer.ui.hit_tile.ask_mark_note",
+        lambda parent=None: "仅此",
+    )
+    grid = _row_grid(qapp, [_hit(i, i) for i in range(3)], columns=3)
+    applied = _apply_marks(grid)
+    _click(grid._tiles[0], qapp)
+    _click(grid._tiles[1], qapp, Qt.KeyboardModifier.ControlModifier)
+    QTest.mouseClick(grid._tiles[2].mark_cb, Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    qapp.processEvents()
+    assert applied == [(2, "仅此")]
+    assert grid.get_hit(0).mark is None
+    assert grid.get_hit(1).mark is None
+    assert grid._tiles[2].mark_cb.isChecked() is True
+    assert grid._selected_ids == {0, 1}
+    _close(grid, qapp)
+
+
 def test_arrow_with_no_selection_enters_the_grid(qapp: QApplication):
     grid = HitGrid()
     grid.set_camera(
