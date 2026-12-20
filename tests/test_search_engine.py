@@ -221,7 +221,7 @@ def test_search_cap_counts_in_range_hits(doc_index):
 
 
 def test_dot_star_and_plus_stop_at_page_barrier(doc_index):
-    """Default flags (no 忽略换页符): .* / .+ are per page, not whole book."""
+    """Default flags (no 允许跨页匹配): .* / .+ are per page, not whole book."""
     assert doc_index.page_count >= 2
     opts = NormalizeOptions(strip_whitespace=True, collapse_single_newlines=True)
     star = search(

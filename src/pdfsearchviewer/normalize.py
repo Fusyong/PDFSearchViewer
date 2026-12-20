@@ -18,7 +18,7 @@ _DASH_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\-]+")
 
 # Soft wrap placeholder: matched by ``.``; stripped when folding for literal search.
 SOFT_BREAK_MARK = "\u200b"
-# Match-bound barrier. ``.`` does not match it, and「忽略换页符」does not remove it.
+# Match-bound barrier. ``.`` does not match it, and「允许跨页匹配」does not remove it.
 RANGE_BARRIER = "\uE000"
 
 
@@ -113,7 +113,7 @@ def drop_row_col_breaks(
 
     Wide letter-spacing and single-column runs often become one PyMuPDF line per
     glyph, so the indexer inserts ``\\n`` between them. Those are not real wraps:
-    drop them so「小橘灯」joins without「忽略单个换行符」. True soft wraps (next
+    drop them so「小橘灯」joins without「允许跨行匹配」. True soft wraps (next
     line, next column) and page barriers (``\\n\\n+``) stay.
     """
     if len(raw_text) != len(stream_map):
@@ -287,12 +287,12 @@ def build_normalized_stream(
 
     strip_whitespace (忽略空白): drop spaces / tabs / ideographic space, not ``\\n``.
 
-    collapse_single_newlines (忽略单个换行符): turn a lone ``\\n`` into
+    collapse_single_newlines (允许跨行匹配): turn a lone ``\\n`` into
     ``SOFT_BREAK_MARK`` so ``.`` / ``.+`` / ``.*`` can still consume the gap;
     keep one real ``\\n`` for ``\\n\\n+`` (page / blank-line barrier) unless
     ignore_page_breaks is on. Literal searches fold the mark away in ``search``.
 
-    ignore_page_breaks (忽略换页符): drop ``\\n\\n+`` barriers so matches can
+    ignore_page_breaks (允许跨页匹配): drop ``\\n\\n+`` barriers so matches can
     cross pages. Default off.
 
     collapse_row_col_breaks is applied in ``search`` before this function.

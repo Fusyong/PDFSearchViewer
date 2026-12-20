@@ -475,6 +475,7 @@ class PageView(QWidget):
         self._continuous = True
         self._focus: BBox | None = None
         self._focus_page: int | None = None
+        self._focus_boxes: list[BBox] = []
         self._chars_by_page: dict[int, list[CharInfo]] = {}
 
         root = QVBoxLayout(self)
@@ -723,13 +724,24 @@ class PageView(QWidget):
         self._hits = hits
         self._render()
 
-    def goto_page(self, pdf_page: int, focus_bbox: BBox | None = None) -> None:
+    def goto_page(
+        self,
+        pdf_page: int,
+        focus_bbox: BBox | None = None,
+        highlight_boxes: list[BBox] | None = None,
+    ) -> None:
         if not self._session:
             return
         pdf_page = max(0, min(self._session.page_count - 1, pdf_page))
         self._page = pdf_page
         self._focus = focus_bbox
         self._focus_page = pdf_page if focus_bbox is not None else None
+        if highlight_boxes:
+            self._focus_boxes = list(highlight_boxes)
+        elif focus_bbox is not None:
+            self._focus_boxes = [focus_bbox]
+        else:
+            self._focus_boxes = []
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(to_display_page(pdf_page, self._offset))
         self.page_spin.blockSignals(False)
@@ -739,7 +751,11 @@ class PageView(QWidget):
             self._scroll_to(pdf_page, focus_bbox)
 
     def goto_hit(self, hit: Hit) -> None:
-        self.goto_page(hit.page, focus_bbox=hit.bbox)
+        self.goto_page(
+            hit.page,
+            focus_bbox=hit.bbox,
+            highlight_boxes=hit.boxes_for_highlight(),
+        )
 
     def _sync_range(self) -> None:
         if not self._session:
@@ -917,9 +933,12 @@ class PageView(QWidget):
         )
 
     def _highlights_for(self, pdf_page: int) -> list[BBox]:
-        boxes = [h.bbox for h in self._hits if h.page == pdf_page]
-        if self._focus and self._focus_page == pdf_page:
-            boxes.append(self._focus)
+        boxes: list[BBox] = []
+        for hit in self._hits:
+            if hit.page == pdf_page:
+                boxes.extend(hit.boxes_for_highlight())
+        if self._focus_page == pdf_page:
+            boxes.extend(self._focus_boxes)
         return boxes
 
     def _fill_canvas(self, canvas: _PageCanvas, pdf_page: int | None, z: float) -> None:

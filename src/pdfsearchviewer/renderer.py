@@ -109,20 +109,23 @@ def render_hit_image(
 
     if highlight and not clip.is_empty:
         scale = camera.zoom
-        hx0 = (hit.bbox[0] - clip.x0) * scale
-        hy0 = (hit.bbox[1] - clip.y0) * scale
-        hx1 = (hit.bbox[2] - clip.x0) * scale
-        hy1 = (hit.bbox[3] - clip.y0) * scale
         painter = QPainter(img)
         painter.setPen(QPen(QColor(255, 80, 0, 220), 2))
-        painter.fillRect(
-            int(hx0),
-            int(hy0),
-            max(1, int(hx1 - hx0)),
-            max(1, int(hy1 - hy0)),
-            QColor(255, 200, 0, 80),
-        )
-        painter.drawRect(int(hx0), int(hy0), max(1, int(hx1 - hx0)), max(1, int(hy1 - hy0)))
+        for box in hit.boxes_for_highlight():
+            hx0 = (box[0] - clip.x0) * scale
+            hy0 = (box[1] - clip.y0) * scale
+            hx1 = (box[2] - clip.x0) * scale
+            hy1 = (box[3] - clip.y0) * scale
+            painter.fillRect(
+                int(hx0),
+                int(hy0),
+                max(1, int(hx1 - hx0)),
+                max(1, int(hy1 - hy0)),
+                QColor(255, 200, 0, 80),
+            )
+            painter.drawRect(
+                int(hx0), int(hy0), max(1, int(hx1 - hx0)), max(1, int(hy1 - hy0))
+            )
         painter.end()
 
     if img.width() != camera.tile_w or img.height() != camera.tile_h:

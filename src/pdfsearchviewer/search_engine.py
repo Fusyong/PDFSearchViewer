@@ -55,6 +55,73 @@ def _bbox_union(chars: list[CharInfo]) -> BBox:
     )
 
 
+def _same_visual_row(a: CharInfo, b: CharInfo) -> bool:
+    """True when glyph centers share a horizontal band."""
+    ay = (a.bbox[1] + a.bbox[3]) / 2.0
+    by = (b.bbox[1] + b.bbox[3]) / 2.0
+    tol = 0.5 * max(a.size, b.size, 1.0)
+    return abs(ay - by) <= tol
+
+
+def _same_highlight_run(a: CharInfo, b: CharInfo) -> bool:
+    """True when two glyphs belong on one highlight strip.
+
+    PyMuPDF ``line`` is a row in horizontal text and a column in vertical text.
+    Letter-spaced horizontal titles may be one glyph per line; those still
+    share a row, so they stay in one strip. A wrap to the next row or column
+    starts a new strip, even when the two glyphs share an x position.
+    """
+    if a.page != b.page:
+        return False
+    if a.block == b.block and a.line == b.line:
+        return True
+    return _same_visual_row(a, b)
+
+
+def line_highlight_boxes(chars: Sequence[CharInfo]) -> list[BBox]:
+    """Union consecutive glyphs that share a line, so a wrap is several boxes.
+
+    A single min/max rectangle around a wrap covers the unused ends of both
+    lines. Each run is highlighted on its own instead.
+    """
+    if not chars:
+        return []
+    boxes: list[BBox] = []
+    run: list[CharInfo] = [chars[0]]
+    for ch in chars[1:]:
+        if _same_highlight_run(run[-1], ch):
+            run.append(ch)
+            continue
+        boxes.append(_bbox_union(run))
+        run = [ch]
+    boxes.append(_bbox_union(run))
+    return boxes
+
+
+def attach_highlight_boxes(hits: Sequence[Hit], index: DocumentIndex) -> None:
+    """Fill ``highlight_boxes`` from the character index.
+
+    Used after search and when loading an older saved session that only stored
+    the union rectangle.
+    """
+    n = len(index.chars)
+    for hit in hits:
+        start = max(0, hit.char_start)
+        end = min(n, hit.char_end)
+        range_chars = index.chars[start:end]
+        page_chars = [c for c in range_chars if c.page == hit.page]
+        boxes = line_highlight_boxes(page_chars)
+        hit.highlight_boxes = boxes if boxes else [hit.bbox]
+        if range_chars:
+            hit.page_end = range_chars[-1].page
+            full = "".join(c.text for c in range_chars)
+            if full and hit.text != full and full.startswith(hit.text):
+                # Older sessions stored only the first-page fragment.
+                if hit.normalized_text == hit.text:
+                    hit.normalized_text = full
+                hit.text = full
+
+
 def _center_in_region(bbox: BBox, region: BBox) -> bool:
     cx = (bbox[0] + bbox[2]) / 2
     cy = (bbox[1] + bbox[3]) / 2
@@ -258,7 +325,11 @@ def search(
     if query.case_insensitive:
         flags |= re.IGNORECASE
     # Soft wraps become SOFT_BREAK_MARK; page barriers stay as ``\n``.
-    # Do not set re.DOTALL — ``.`` stops at those barriers unless「忽略换页符」.
+    # Do not set re.DOTALL — ``.`` stops at those barriers unless「允许跨页匹配」.
+    # Regex defaults to MULTILINE so ``^`` / ``$`` are line anchors, as in
+    # common editors. This does not change ``.``. Literal search is escaped.
+    if query.is_regex:
+        flags |= re.MULTILINE
 
     pattern = _pattern_for_search(query.pattern, opts)
     if not pattern:
@@ -279,7 +350,7 @@ def search(
     # Patterns with ``.`` keep the marks, but rewrite ``.`` so it cannot match
     # a mark alone (otherwise「假.」hits are just「假」).
     # Range barriers are excluded from ``.`` as well, and are not removed when
-    # soft marks are folded.「忽略换页符」does not remove them either.
+    # soft marks are folded.「允许跨页匹配」does not remove them either.
     has_dot = query.is_regex and regex_has_unescaped_dot(body)
     if opts.collapse_single_newlines:
         if has_dot:
@@ -326,12 +397,14 @@ def search(
             continue
 
         page = hit_chars[0].page
-        # multi-page hit: keep if majority on one page; use first page chars only for bbox
+        page_end = hit_chars[-1].page
+        # Viewport, bbox, and highlights stay on the first page. Text is the
+        # whole match, including any continuation on later pages.
         page_chars = [c for c in hit_chars if c.page == page]
         if not page_chars:
             continue
 
-        original = "".join(c.text for c in page_chars)
+        original = "".join(c.text for c in hit_chars)
         # If match spanned inserted newlines, still show original from chars
         if not original:
             original = m.group(0)
@@ -350,6 +423,8 @@ def search(
             font=font,
             size=size,
             color=color,
+            highlight_boxes=line_highlight_boxes(page_chars),
+            page_end=page_end,
         )
         hits.append(hit)
         hit_id += 1

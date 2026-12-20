@@ -164,6 +164,24 @@ class Hit:
     color: int
     # None = 未标记；"" = 已标记但未填信息；其他 = 标记信息
     mark: Optional[str] = None
+    # One box per visual line/column of the match. Empty means fall back to bbox.
+    highlight_boxes: list[BBox] = field(default_factory=list)
+    # Last page of a match that continues past ``page``. None means the same page.
+    page_end: Optional[int] = None
+
+    def boxes_for_highlight(self) -> list[BBox]:
+        """Boxes to paint. A wrap match is several line boxes, not the union."""
+        if self.highlight_boxes:
+            return list(self.highlight_boxes)
+        return [self.bbox]
+
+    @property
+    def last_page(self) -> int:
+        return self.page if self.page_end is None else self.page_end
+
+    @property
+    def spans_pages(self) -> bool:
+        return self.last_page > self.page
 
     @property
     def font_display(self) -> str:

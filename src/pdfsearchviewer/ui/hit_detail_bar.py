@@ -32,10 +32,17 @@ def _mark_line(hit: Hit) -> str:
     return f"标记: {mark_label(hit.mark)}"
 
 
+def _page_span_label(start: int, end: int) -> str:
+    if end != start:
+        return f"{start}–{end}"
+    return str(start)
+
+
 def format_hit_detail(
     hit: Hit,
     display_page: int,
     *,
+    display_page_end: int | None = None,
     entry_line: int | None = None,
     entry_pattern: str | None = None,
 ) -> HitDetailParts:
@@ -43,17 +50,23 @@ def format_hit_detail(
 
     The line keeps identity and style (page, text, font, size, color).
     Normalized form, raw font name, box, and character span stay in ``full``.
+    A match that continues onto later pages is marked ``跨页``; the viewport
+    still shows the starting page.
     """
+    page_end = display_page if display_page_end is None else display_page_end
+    pdf_end = hit.last_page + 1
     labels: list[str] = []
     if entry_line is not None:
         labels.append(f"条目 {entry_line}")
     labels.extend(
         [
             f"#{hit.hit_id}",
-            f"图书页 {display_page}",
-            f"PDF {hit.page + 1}",
+            f"图书页 {_page_span_label(display_page, page_end)}",
+            f"PDF {_page_span_label(hit.page + 1, pdf_end)}",
         ]
     )
+    if hit.spans_pages:
+        labels.append("跨页")
     head = " · ".join(labels) + " · "
     tail = f" · {hit.font_display} {hit.size:.1f}pt {color_to_hex(hit.color)}"
     quote = " ".join(hit.text.split())
@@ -61,10 +74,20 @@ def format_hit_detail(
     lines: list[str] = []
     if entry_line is not None:
         lines.append(f"条目 第 {entry_line} 行: {entry_pattern or ''}")
+    page_line = (
+        f"图书页 {_page_span_label(display_page, page_end)}"
+        f"（PDF 第 {_page_span_label(hit.page + 1, pdf_end)} 页）"
+    )
     lines.extend(
         [
             f"命中 #{hit.hit_id}",
-            f"图书页 {display_page}（PDF 第 {hit.page + 1} 页）",
+            page_line,
+        ]
+    )
+    if hit.spans_pages:
+        lines.append("跨页命中：视窗显示起始页，后文在后续页")
+    lines.extend(
+        [
             f"原文: {hit.text}",
             f"规范化: {hit.normalized_text}",
             f"字体: {hit.font_display} ({hit.font})",
@@ -212,9 +235,11 @@ class HitDetailBar(QWidget):
     def _rebuild(self) -> None:
         assert self._hit is not None
         display_page = to_display_page(self._hit.page, self._page_offset)
+        display_page_end = to_display_page(self._hit.last_page, self._page_offset)
         self._parts = format_hit_detail(
             self._hit,
             display_page,
+            display_page_end=display_page_end,
             entry_line=self._entry_line,
             entry_pattern=self._entry_pattern,
         )

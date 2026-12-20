@@ -217,7 +217,7 @@ def assemble_binder(
     A one-file list returns that index object unchanged. Blank pages add a page
     size and shift later page numbers. Text from separate files is joined with
     the same ``\\n\\n`` page barrier the indexer puts between pages, so a match
-    does not cross a file or a blank page unless「忽略换页符」is on.
+    does not cross a file or a blank page unless「允许跨页匹配」is on.
     """
     if len(parts) == 1 and isinstance(parts[0], FilePart):
         return indexes[parts[0].fingerprint]

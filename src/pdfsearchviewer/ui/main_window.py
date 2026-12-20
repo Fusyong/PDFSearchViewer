@@ -79,7 +79,7 @@ from ..normalize import color_to_hex
 from ..page_numbers import to_display_page
 from ..renderer import PdfRenderSession
 from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
-from ..search_engine import search
+from ..search_engine import attach_highlight_boxes, search
 from .check_dialog import CheckDialog
 from .fields import fit_field, run_on_return
 from .file_list import FileListPanel
@@ -557,8 +557,8 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(settings_act)
 
         help_menu = self.menuBar().addMenu("帮助")
-        regex_act = QAction("正则表达式语法（Python re）…", self)
-        regex_act.setToolTip("本应用使用 Python 标准库 re 模块的正则方言")
+        regex_act = QAction("正则表达式语法…", self)
+        regex_act.setToolTip("本应用的正则方言：^ / $ 为行首行尾，其余同 Python re")
         regex_act.triggered.connect(self._open_regex_docs)
         help_menu.addAction(regex_act)
         locale_act = QAction("本地字符集转义…", self)
@@ -574,9 +574,21 @@ class MainWindow(QMainWindow):
         save_prefs(self.prefs, self._prefs_path)
 
     def _open_regex_docs(self) -> None:
-        QDesktopServices.openUrl(
-            QUrl("https://docs.python.org/zh-cn/3/library/re.html")
+        from ..regex_locale import REGEX_SYNTAX_HELP
+
+        box = QMessageBox(self)
+        box.setWindowTitle("正则表达式语法")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(REGEX_SYNTAX_HELP)
+        docs_btn = box.addButton(
+            "打开 Python 文档", QMessageBox.ButtonRole.ActionRole
         )
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is docs_btn:
+            QDesktopServices.openUrl(
+                QUrl("https://docs.python.org/zh-cn/3/library/re.html")
+            )
 
     def _show_locale_escapes_help(self) -> None:
         from ..regex_locale import LOCALE_ESCAPE_HELP
@@ -969,6 +981,8 @@ class MainWindow(QMainWindow):
         focus_hits: bool = True,
     ) -> None:
         self.detail_bar.clear()
+        if self.index is not None:
+            attach_highlight_boxes(hits, self.index)
         self.hits = hits
         self._hit_by_id = {h.hit_id: h for h in self.hits}
         offset = self.search_panel.page_offset_value()
@@ -1230,6 +1244,8 @@ class MainWindow(QMainWindow):
             return
         sid = item.data(Qt.ItemDataRole.UserRole)
         hits = self.cache.load_hits(sid)
+        if self.index is not None:
+            attach_highlight_boxes(hits, self.index)
         batch = self.cache.load_batch(sid)
         self.detail_bar.clear()
         self.hits = hits

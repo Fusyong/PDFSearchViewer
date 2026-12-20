@@ -98,9 +98,11 @@ class SearchPanel(QWidget):
         self.is_regex = QCheckBox("正则表达式")
         self.is_regex.setChecked(True)
         self.is_regex.setToolTip(
-            "使用 Python re 方言。本地扩展：\\y/\\Y 拼音，\\c/\\C 汉字，"
+            "使用 Python re 方言。^ 匹配行首，$ 匹配行尾，. 不跨换行。"
+            "全书起止用 \\A / \\Z。"
+            "本地扩展：\\y/\\Y 拼音，\\c/\\C 汉字，"
             "\\p/\\P 中文标点，\\j/\\J 汉字数字。"
-            "详见菜单「帮助 → 本地字符集转义…」。"
+            "详见菜单「帮助 → 正则表达式语法…」。"
         )
         self.case_insensitive = QCheckBox("忽略大小写")
         self.case_insensitive.setChecked(True)
@@ -108,23 +110,23 @@ class SearchPanel(QWidget):
         self.whole_word.setToolTip(
             "匹配两侧不能是英文字母、数字或下划线（便于整词搜英文/编号；连续汉字中仍可命中）。"
         )
-        self.collapse_row_col = QCheckBox("忽略行列内换行符")
+        self.collapse_row_col = QCheckBox("拼合同行同列文字")
         self.collapse_row_col.setChecked(True)
         self.collapse_row_col.setToolTip(
-            "同一横行（字距很大时每字被拆成一行）或同一纵列内的换行不阻断匹配。"
-            "真正折到下一行或下一列的软换行仍保留，除非勾选「忽略单个换行符」。"
+            "PDF 常把字距大的标题、竖排文字拆成一字一行。"
+            "勾选后，同一横行或同一竖列中的字会先拼回去再搜索，例如「小橘灯」。"
+            "真正折到下一行的文字仍分开。"
         )
-        self.dotall = QCheckBox("忽略单个换行符")
+        self.dotall = QCheckBox("允许跨行匹配")
         self.dotall.setChecked(False)
         self.dotall.setToolTip(
-            "软换行不阻断匹配：字面量可跨行拼接，.* / .+ 也可跨过单个换行；"
-            "空行 / 换页仍保留为分隔，除非勾选「忽略换页符」。"
-            "与「忽略行列内换行符」不同：本项会跨过正文折行。"
+            "正文折到下一行时仍可连起来匹配，例如行尾「学」、下行「习」可搜成「学习」。"
+            ".* / .+ 也可跨过这一处折行。空行和换页仍断开，除非勾选「允许跨页匹配」。"
         )
-        self.ignore_page_breaks = QCheckBox("忽略换页符")
+        self.ignore_page_breaks = QCheckBox("允许跨页匹配")
         self.ignore_page_breaks.setChecked(False)
         self.ignore_page_breaks.setToolTip(
-            "去掉空行与页间断开。勾选后 .* / .+ 可跨页匹配；"
+            "空行和换页不再断开匹配。勾选后 .* / .+ 可跨页；"
             "过宽的式子更容易命中过多，请慎用。"
         )
         self.strip_ws = QCheckBox("忽略空白")

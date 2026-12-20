@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS hits (
     text TEXT NOT NULL,
     normalized_text TEXT NOT NULL,
     bbox_json TEXT NOT NULL,
+    highlight_boxes_json TEXT,
+    page_end INTEGER,
     char_start INTEGER NOT NULL,
     char_end INTEGER NOT NULL,
     font TEXT NOT NULL,
@@ -83,6 +85,10 @@ class IndexCache:
         if cols and "batch_json" not in cols:
             self._conn.execute("ALTER TABLE searches ADD COLUMN batch_json TEXT")
         hit_cols = {row[1] for row in self._conn.execute("PRAGMA table_info(hits)")}
+        if hit_cols and "highlight_boxes_json" not in hit_cols:
+            self._conn.execute("ALTER TABLE hits ADD COLUMN highlight_boxes_json TEXT")
+        if hit_cols and "page_end" not in hit_cols:
+            self._conn.execute("ALTER TABLE hits ADD COLUMN page_end INTEGER")
         if hit_cols and "mark_note" not in hit_cols:
             self._conn.execute("ALTER TABLE hits ADD COLUMN mark_note TEXT")
             # 旧的「正确 / 有误」保留为标记信息，避免已复核的命中变成未标记。
@@ -154,8 +160,9 @@ class IndexCache:
                 """
                 INSERT INTO hits (
                     search_id, hit_id, page, text, normalized_text, bbox_json,
-                    char_start, char_end, font, size, color, reviewed, mark_note
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    highlight_boxes_json, page_end, char_start, char_end, font, size,
+                    color, reviewed, mark_note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     search_id,
@@ -164,6 +171,8 @@ class IndexCache:
                     h.text,
                     h.normalized_text,
                     json.dumps(list(h.bbox)),
+                    json.dumps([list(box) for box in h.highlight_boxes]),
+                    h.last_page,
                     h.char_start,
                     h.char_end,
                     h.font,
@@ -193,7 +202,13 @@ class IndexCache:
             (search_id,),
         ).fetchall()
         hits: list[Hit] = []
+        keys = set(rows[0].keys()) if rows else set()
         for r in rows:
+            boxes: list[tuple[float, float, float, float]] = []
+            if "highlight_boxes_json" in keys and r["highlight_boxes_json"]:
+                raw_boxes = json.loads(r["highlight_boxes_json"])
+                boxes = [tuple(box) for box in raw_boxes]  # type: ignore[misc]
+            page_end = r["page_end"] if "page_end" in keys else None
             hits.append(
                 Hit(
                     hit_id=r["hit_id"],
@@ -207,6 +222,8 @@ class IndexCache:
                     size=r["size"],
                     color=r["color"],
                     mark=r["mark_note"],
+                    highlight_boxes=boxes,
+                    page_end=None if page_end is None else int(page_end),
                 )
             )
         return hits

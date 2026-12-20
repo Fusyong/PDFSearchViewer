@@ -138,7 +138,13 @@ class HitTile(QFrame):
         if page_offset is not None:
             self._page_offset = page_offset
         disp = to_display_page(hit.page, self._page_offset)
-        self.meta.setText(f"p{disp}")
+        if hit.spans_pages:
+            disp_end = to_display_page(hit.last_page, self._page_offset)
+            self.meta.setText(f"p{disp}–{disp_end}")
+            self.meta.setToolTip("跨页命中：视窗显示起始页，后文在后续页")
+        else:
+            self.meta.setText(f"p{disp}")
+            self.meta.setToolTip("")
         self.mark_cb.blockSignals(True)
         self.mark_cb.setChecked(hit.mark is not None)
         self.mark_cb.setToolTip("" if hit.mark is None else (hit.mark.strip() or EMPTY_MARK_LABEL))
