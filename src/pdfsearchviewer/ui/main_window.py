@@ -94,6 +94,7 @@ from ..session_source import (
 from .check_dialog import CheckDialog, prompt_save_check_name
 from .fields import fit_field, run_on_return
 from .file_list import FileListPanel
+from .help_guide import OperationHelpDialog
 from .hit_detail_bar import HitDetailBar
 from .hit_grid import HitGrid
 from .page_view import PageView
@@ -581,6 +582,10 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(settings_act)
 
         help_menu = self.menuBar().addMenu("帮助")
+        ops_act = QAction("操作指导…", self)
+        ops_act.setToolTip("分组选中、取消选中等界面操作说明")
+        ops_act.triggered.connect(self._show_operation_help)
+        help_menu.addAction(ops_act)
         regex_act = QAction("正则表达式语法…", self)
         regex_act.setToolTip("本应用的正则方言：^ / $ 为行首行尾，其余同 Python re")
         regex_act.triggered.connect(self._open_regex_docs)
@@ -613,6 +618,15 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(
                 QUrl("https://docs.python.org/zh-cn/3/library/re.html")
             )
+
+    def _show_operation_help(self) -> None:
+        dialog = getattr(self, "_operation_help", None)
+        if dialog is None:
+            dialog = OperationHelpDialog(self)
+            self._operation_help = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _show_locale_escapes_help(self) -> None:
         from ..regex_locale import LOCALE_ESCAPE_HELP
