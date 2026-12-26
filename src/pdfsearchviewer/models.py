@@ -168,6 +168,11 @@ class Hit:
     highlight_boxes: list[BBox] = field(default_factory=list)
     # Last page of a match that continues past ``page``. None means the same page.
     page_end: Optional[int] = None
+    # Distinct styles in the match, in first-seen order. Empty on older sessions
+    # until the character index fills them in.
+    fonts: list[str] = field(default_factory=list)
+    sizes: list[float] = field(default_factory=list)
+    colors: list[int] = field(default_factory=list)
 
     def boxes_for_highlight(self) -> list[BBox]:
         """Boxes to paint. A wrap match is several line boxes, not the union."""
@@ -186,6 +191,29 @@ class Hit:
     @property
     def font_display(self) -> str:
         return strip_font_subset(self.font)
+
+    def font_names(self) -> list[str]:
+        """Display font names in the match. Falls back to the stored representative."""
+        if self.fonts:
+            return list(self.fonts)
+        return [self.font_display]
+
+    def size_values(self) -> list[float]:
+        if self.sizes:
+            return list(self.sizes)
+        return [round(self.size, 2)]
+
+    def color_values(self) -> list[int]:
+        if self.colors:
+            return list(self.colors)
+        return [self.color]
+
+    def font_label(self) -> str:
+        return " + ".join(self.font_names())
+
+    def size_label(self, *, decimals: int = 2, unit: str = " pt") -> str:
+        body = " + ".join(f"{size:.{decimals}f}" for size in self.size_values())
+        return f"{body}{unit}"
 
 
 @dataclass

@@ -49,7 +49,8 @@ def format_hit_detail(
     """Build a short visible line and the complete hover text.
 
     The line keeps identity and style (page, text, font, size, color).
-    Normalized form, raw font name, box, and character span stay in ``full``.
+    Mixed styles are joined in first-seen order. Normalized form, raw font
+    name, box, and character span stay in ``full``.
     A match that continues onto later pages is marked ``跨页``; the viewport
     still shows the starting page.
     """
@@ -68,7 +69,11 @@ def format_hit_detail(
     if hit.spans_pages:
         labels.append("跨页")
     head = " · ".join(labels) + " · "
-    tail = f" · {hit.font_display} {hit.size:.1f}pt {color_to_hex(hit.color)}"
+    color_text = " + ".join(color_to_hex(color) for color in hit.color_values())
+    tail = (
+        f" · {hit.font_label()} "
+        f"{hit.size_label(decimals=1, unit='pt')} {color_text}"
+    )
     quote = " ".join(hit.text.split())
 
     lines: list[str] = []
@@ -86,13 +91,18 @@ def format_hit_detail(
     )
     if hit.spans_pages:
         lines.append("跨页命中：视窗显示起始页，后文在后续页")
+    font_names = hit.font_names()
+    if len(font_names) == 1:
+        font_line = f"字体: {font_names[0]} ({hit.font})"
+    else:
+        font_line = f"字体: {hit.font_label()}"
     lines.extend(
         [
             f"原文: {hit.text}",
             f"规范化: {hit.normalized_text}",
-            f"字体: {hit.font_display} ({hit.font})",
-            f"字号: {hit.size:.2f} pt",
-            f"字色: {color_to_hex(hit.color)}",
+            font_line,
+            f"字号: {hit.size_label()}",
+            f"字色: {color_text}",
             f"bbox: {hit.bbox}",
             f"字符范围: [{hit.char_start}, {hit.char_end})",
             _mark_line(hit),

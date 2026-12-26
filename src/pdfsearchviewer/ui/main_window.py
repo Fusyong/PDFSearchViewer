@@ -1631,6 +1631,9 @@ class MainWindow(QMainWindow):
                     "font",
                     "size",
                     "color",
+                    "fonts",
+                    "sizes",
+                    "colors",
                     "x0",
                     "y0",
                     "x1",
@@ -1647,9 +1650,14 @@ class MainWindow(QMainWindow):
                         offset,
                         h.text,
                         h.normalized_text,
-                        h.font_display,
-                        h.size,
-                        color_to_hex(h.color),
+                        h.font_label(),
+                        h.size
+                        if len(h.size_values()) == 1
+                        else " + ".join(f"{size:.2f}" for size in h.size_values()),
+                        " + ".join(color_to_hex(color) for color in h.color_values()),
+                        " + ".join(h.font_names()),
+                        " + ".join(f"{size:.2f}" for size in h.size_values()),
+                        " + ".join(color_to_hex(color) for color in h.color_values()),
                         *h.bbox,
                         "" if h.mark is None else (h.mark.strip() or "标记（空）"),
                     ]
@@ -1673,9 +1681,14 @@ class MainWindow(QMainWindow):
                     "pdf_page": h.page + 1,
                     "text": h.text,
                     "normalized_text": h.normalized_text,
-                    "font": h.font_display,
-                    "size": h.size,
-                    "color": color_to_hex(h.color),
+                    "font": h.font_label(),
+                    "size": h.size if len(h.size_values()) == 1 else h.size_label(unit=""),
+                    "color": " + ".join(
+                        color_to_hex(color) for color in h.color_values()
+                    ),
+                    "fonts": h.font_names(),
+                    "sizes": h.size_values(),
+                    "colors": [color_to_hex(color) for color in h.color_values()],
                     "bbox": list(h.bbox),
                     "mark": None if h.mark is None else h.mark.strip(),
                 }

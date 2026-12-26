@@ -427,8 +427,9 @@ class StatsPanel(QWidget):
 def _label_sort_key(by: str, key: str, label: str) -> str | float:
     """Sort key for the group column. Sizes compare as numbers."""
     if by == "size":
+        first = key.split(" + ", 1)[0]
         try:
-            return float(key)
+            return float(first)
         except ValueError:
             return label.casefold()
     return label.casefold()

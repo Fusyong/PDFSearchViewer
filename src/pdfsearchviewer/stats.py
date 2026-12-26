@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from .models import Hit
 from .normalize import color_to_hex
 
+STYLE_JOIN = " + "
+
 EMPTY_MARK_LABEL = "标记（空）"
 UNMARKED_LABEL = "未标记"
 
@@ -40,13 +42,13 @@ def group_hits(hits: list[Hit], by: str) -> list[StatGroup]:
             key = h.normalized_text
             label = h.normalized_text
         elif by == "font":
-            key = h.font_display
-            label = h.font_display
+            key = h.font_label()
+            label = key
         elif by == "size":
-            key = f"{h.size:.2f}"
-            label = f"{h.size:.2f} pt"
+            key = STYLE_JOIN.join(f"{size:.2f}" for size in h.size_values())
+            label = f"{key} pt"
         elif by == "color":
-            key = color_to_hex(h.color)
+            key = STYLE_JOIN.join(color_to_hex(color) for color in h.color_values())
             label = key
         elif by == "mark":
             label = mark_label(h.mark)
@@ -79,9 +81,9 @@ def summary_counts(hits: list[Hit]) -> dict[str, int]:
         "total": len(hits),
         "unique_text": len({h.text for h in hits}),
         "unique_normalized": len({h.normalized_text for h in hits}),
-        "unique_font": len({h.font_display for h in hits}),
-        "unique_size": len({round(h.size, 2) for h in hits}),
-        "unique_color": len({h.color for h in hits}),
+        "unique_font": len({h.font_label() for h in hits}),
+        "unique_size": len({tuple(h.size_values()) for h in hits}),
+        "unique_color": len({tuple(h.color_values()) for h in hits}),
         "marked": sum(1 for h in hits if h.mark is not None),
         "unmarked": sum(1 for h in hits if h.mark is None),
     }

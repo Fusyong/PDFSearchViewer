@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS hits (
     font TEXT NOT NULL,
     size REAL NOT NULL,
     color INTEGER NOT NULL,
+    fonts_json TEXT,
+    sizes_json TEXT,
+    colors_json TEXT,
     reviewed INTEGER,
     mark_note TEXT,
     FOREIGN KEY (search_id) REFERENCES searches(id) ON DELETE CASCADE
@@ -92,6 +95,12 @@ class IndexCache:
             self._conn.execute("ALTER TABLE hits ADD COLUMN highlight_boxes_json TEXT")
         if hit_cols and "page_end" not in hit_cols:
             self._conn.execute("ALTER TABLE hits ADD COLUMN page_end INTEGER")
+        if hit_cols and "fonts_json" not in hit_cols:
+            self._conn.execute("ALTER TABLE hits ADD COLUMN fonts_json TEXT")
+        if hit_cols and "sizes_json" not in hit_cols:
+            self._conn.execute("ALTER TABLE hits ADD COLUMN sizes_json TEXT")
+        if hit_cols and "colors_json" not in hit_cols:
+            self._conn.execute("ALTER TABLE hits ADD COLUMN colors_json TEXT")
         if hit_cols and "mark_note" not in hit_cols:
             self._conn.execute("ALTER TABLE hits ADD COLUMN mark_note TEXT")
             # 旧的「正确 / 有误」保留为标记信息，避免已复核的命中变成未标记。
@@ -174,8 +183,8 @@ class IndexCache:
                 INSERT INTO hits (
                     search_id, hit_id, page, text, normalized_text, bbox_json,
                     highlight_boxes_json, page_end, char_start, char_end, font, size,
-                    color, reviewed, mark_note
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    color, fonts_json, sizes_json, colors_json, reviewed, mark_note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     search_id,
@@ -191,6 +200,9 @@ class IndexCache:
                     h.font,
                     h.size,
                     h.color,
+                    json.dumps(h.fonts),
+                    json.dumps(h.sizes),
+                    json.dumps(h.colors),
                     None if h.mark is None else 1,
                     h.mark,
                 ),
@@ -259,6 +271,9 @@ class IndexCache:
                     mark=r["mark_note"],
                     highlight_boxes=boxes,
                     page_end=None if page_end is None else int(page_end),
+                    fonts=_json_str_list(r["fonts_json"] if "fonts_json" in keys else None),
+                    sizes=_json_float_list(r["sizes_json"] if "sizes_json" in keys else None),
+                    colors=_json_int_list(r["colors_json"] if "colors_json" in keys else None),
                 )
             )
         return hits
@@ -292,6 +307,40 @@ class IndexCache:
         if not row:
             return None
         return _query_from_json(row["query_json"])
+
+
+def _json_list(raw: object) -> list:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _json_str_list(raw: object) -> list[str]:
+    return [str(item) for item in _json_list(raw)]
+
+
+def _json_float_list(raw: object) -> list[float]:
+    out: list[float] = []
+    for item in _json_list(raw):
+        try:
+            out.append(float(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _json_int_list(raw: object) -> list[int]:
+    out: list[int] = []
+    for item in _json_list(raw):
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def _serialize_index(index: DocumentIndex) -> bytes:

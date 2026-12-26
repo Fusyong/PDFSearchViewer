@@ -57,6 +57,7 @@ def test_format_keeps_a_short_line_and_full_hover_text():
     assert "规范化: 甲乙丙丁" in parts.full
     assert "字体: SimSun (ABCDEF+SimSun)" in parts.full
     assert "字号: 12.00 pt" in parts.full
+    assert "字色: #112233" in parts.full
     assert "bbox: (1.25, 2.5, 30.0, 12.0)" in parts.full
     assert "字符范围: [10, 14)" in parts.full
     assert "标记: 未标记" in parts.full

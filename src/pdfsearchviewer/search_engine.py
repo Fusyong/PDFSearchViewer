@@ -98,11 +98,53 @@ def line_highlight_boxes(chars: Sequence[CharInfo]) -> list[BBox]:
     return boxes
 
 
+def style_lists_from_chars(
+    chars: Sequence[CharInfo],
+) -> tuple[list[str], list[float], list[int]]:
+    """Distinct fonts, sizes, and colors in first-seen order.
+
+    Font names drop the subset prefix. Every character counts, including
+    whitespace, so a stray space font still shows up. A cross-page match
+    should pass the whole character span, not only the first page.
+    """
+    fonts: list[str] = []
+    sizes: list[float] = []
+    colors: list[int] = []
+    seen_fonts: set[str] = set()
+    seen_sizes: set[float] = set()
+    seen_colors: set[int] = set()
+    for ch in chars:
+        name = strip_font_subset(ch.font)
+        if name not in seen_fonts:
+            seen_fonts.add(name)
+            fonts.append(name)
+        size = round(ch.size, 2)
+        if size not in seen_sizes:
+            seen_sizes.add(size)
+            sizes.append(size)
+        if ch.color not in seen_colors:
+            seen_colors.add(ch.color)
+            colors.append(ch.color)
+    return fonts, sizes, colors
+
+
+def attach_hit_styles(hits: Sequence[Hit], index: DocumentIndex) -> None:
+    """Fill each hit's style lists from the character index."""
+    n = len(index.chars)
+    for hit in hits:
+        start = max(0, hit.char_start)
+        end = min(n, hit.char_end)
+        range_chars = index.chars[start:end]
+        if not range_chars:
+            continue
+        hit.fonts, hit.sizes, hit.colors = style_lists_from_chars(range_chars)
+
+
 def attach_highlight_boxes(hits: Sequence[Hit], index: DocumentIndex) -> None:
     """Fill ``highlight_boxes`` from the character index.
 
     Used after search and when loading an older saved session that only stored
-    the union rectangle.
+    the union rectangle. Also refreshes the full font, size, and color lists.
     """
     n = len(index.chars)
     for hit in hits:
@@ -120,6 +162,7 @@ def attach_highlight_boxes(hits: Sequence[Hit], index: DocumentIndex) -> None:
                 if hit.normalized_text == hit.text:
                     hit.normalized_text = full
                 hit.text = full
+    attach_hit_styles(hits, index)
 
 
 def _center_in_region(bbox: BBox, region: BBox) -> bool:
@@ -411,6 +454,7 @@ def search(
 
         normalized = normalize_display_text(original, opts)
         font, size, color = _dominant_style(page_chars)
+        fonts, sizes, colors = style_lists_from_chars(hit_chars)
 
         hit = Hit(
             hit_id=hit_id,
@@ -425,6 +469,9 @@ def search(
             color=color,
             highlight_boxes=line_highlight_boxes(page_chars),
             page_end=page_end,
+            fonts=fonts,
+            sizes=sizes,
+            colors=colors,
         )
         hits.append(hit)
         hit_id += 1
