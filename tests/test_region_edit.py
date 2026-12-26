@@ -144,6 +144,7 @@ def test_filter_fields_stay_narrow_and_enter_applies(qapp, tmp_path):
     from PySide6.QtTest import QTest
 
     panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.set_bounds_open(True)
     panel.show()
     qapp.processEvents()
     assert panel.region_left_x0.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
@@ -172,6 +173,7 @@ def test_filter_fields_stay_narrow_and_enter_applies(qapp, tmp_path):
 
 def test_region_axis_labels_stay_beside_the_fields(qapp, tmp_path):
     panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.set_bounds_open(True)
     panel.resize(520, 900)
     panel.show()
     qapp.processEvents()

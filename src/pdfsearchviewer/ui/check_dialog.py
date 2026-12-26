@@ -121,6 +121,13 @@ class CheckDialog(QDialog):
         legend.setStyleSheet(f"color: {_MARK_COLOR};")
         root.addWidget(legend)
 
+        bounds_hint = QLabel(
+            "样式、坐标、页码是匹配范围，和检索式一起决定命中。点「检索」后才会搜索。"
+        )
+        bounds_hint.setWordWrap(True)
+        bounds_hint.setStyleSheet("color: #666666;")
+        root.addWidget(bounds_hint)
+
         self._build_rows(params)
 
         self._groups = [
@@ -217,6 +224,9 @@ class CheckDialog(QDialog):
 
     def _build_style_group(self) -> QGroupBox:
         box = QGroupBox("样式范围")
+        box.setToolTip(
+            "匹配范围。勾选后只在符合字体、字号、字色的文字上搜索。"
+        )
         layout = QVBoxLayout(box)
         layout.addWidget(self._rows["use_style"])
         for key in _STYLE_DETAIL_FIELDS:
@@ -225,6 +235,7 @@ class CheckDialog(QDialog):
 
     def _build_region_group(self) -> QGroupBox:
         box = QGroupBox("坐标范围")
+        box.setToolTip("匹配范围。勾选后只在矩形内的文字上搜索。")
         layout = QVBoxLayout(box)
         layout.addWidget(self._rows["use_region"])
         layout.addWidget(self._rows["region_scope"])
@@ -254,6 +265,7 @@ class CheckDialog(QDialog):
 
     def _build_page_group(self) -> QGroupBox:
         box = QGroupBox("页码")
+        box.setToolTip("「限定页码」属于匹配范围，只在指定图书页码上搜索。")
         layout = QVBoxLayout(box)
         layout.addWidget(self._rows["use_page_range"])
         self._rows["page_from"].title.setText("从")

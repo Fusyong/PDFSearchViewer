@@ -484,6 +484,7 @@ class MainWindow(QMainWindow):
         ):
             self._lock_search_form_height()
             self._search_scroll.updateGeometry()
+            self._fit_session_list()
         elif watched is self._left_pane and event.type() == QEvent.Type.Resize:
             self._fit_session_list()
         return super().eventFilter(watched, event)
@@ -1527,8 +1528,8 @@ class MainWindow(QMainWindow):
     def _on_style_picked(self, font: str, size: float, color: int) -> None:
         self.search_panel.apply_style_pick(font=font, size=size, color=color, apply=True)
         detail = self.statusBar().currentMessage()
-        message = f"已限定样式范围 {font} {size:.1f}pt {color_to_hex(color)}"
-        if detail and not detail.startswith("已限定"):
+        message = f"已写入匹配范围 {font} {size:.1f}pt {color_to_hex(color)}"
+        if detail and not detail.startswith("已写入"):
             message = f"{message} · {detail}"
         self.statusBar().showMessage(message)
 
@@ -1587,7 +1588,7 @@ class MainWindow(QMainWindow):
         side_label = {"both": "全部页", "left": "左页", "right": "右页"}.get(side, side)
         detail = self.statusBar().currentMessage()
         message = (
-            f"已设坐标范围·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
+            f"已设匹配范围·坐标·{side_label} ({x0:.1f}, {y0:.1f})–({x1:.1f}, {y1:.1f})"
         )
         if detail and not detail.startswith("已设"):
             message = f"{message} · {detail}"

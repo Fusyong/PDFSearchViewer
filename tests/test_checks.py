@@ -10,7 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from pdfsearchviewer.checks import (
     PARAM_FIELDS,
@@ -231,6 +231,9 @@ def test_export_import_bundle_and_single(tmp_path: Path):
 
 def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    assert panel.bounds_label.text() == "匹配范围"
+    assert not panel.bounds_open()
+    assert all(box.isHidden() for box in panel._bounds_boxes)
     panel.page_offset.setValue(4)
     panel.set_page_count(20)
     end_before = panel.page_to.value()
@@ -278,6 +281,7 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
         page_to=8,
     )
     panel.apply_check(custom)
+    assert panel.bounds_open()
     assert panel.page_offset_value() == 4
     assert not panel.page_to_end.isChecked()
     assert panel.page_to.isEnabled()
@@ -346,6 +350,8 @@ def test_dialog_groups_parameters_and_marks_nondefaults(qapp, tmp_path: Path):
     dialog = CheckDialog(preset)
     try:
         assert dialog.group_titles() == ["搜索", "样式范围", "坐标范围", "页码"]
+        hints = [label.text() for label in dialog.findChildren(QLabel)]
+        assert any("匹配范围" in text for text in hints)
         assert dialog.marked_fields() == {"pattern"}
         assert dialog._rows["pattern"].marker.text() == "＊"
         assert dialog._rows["whole_word"].editor.text() == "整词匹配"

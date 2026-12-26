@@ -521,6 +521,9 @@ class PageView(QWidget):
         self.btn_style = QToolButton()
         self.btn_style.setText("拾取属性")
         self.btn_style.setCheckable(True)
+        self.btn_style.setToolTip(
+            "单击页面上的文字，把该字的字体、字号、字色写入左侧匹配范围，并重新搜索。"
+        )
         self.btn_style.toggled.connect(lambda on: self._toggle_pick(PickMode.STYLE, on))
         bar.addWidget(self.btn_style)
 
@@ -538,7 +541,7 @@ class PageView(QWidget):
         self.btn_region.setText("框选坐标")
         self.btn_region.setCheckable(True)
         self.btn_region.setToolTip(
-            "拖出矩形作为坐标范围。单页：对全部页有效；书籍/对页：只写入本侧，"
+            "拖出矩形作为匹配范围里的坐标。单页：对全部页有效；书籍/对页：只写入本侧，"
             "对侧需另行框选。完成后可拖动手柄调整，并与左侧「坐标范围」联动。"
             "松开后重新搜索。"
         )

@@ -175,6 +175,8 @@ def test_left_search_scrolls_when_the_window_is_short(qapp, tmp_path):
         window.resize(QSize(1100, 620))
         window.show()
         qapp.processEvents()
+        window.search_panel.set_bounds_open(True)
+        qapp.processEvents()
         scroll = window._search_scroll
         bar = scroll.verticalScrollBar()
         assert bar.maximum() > 0

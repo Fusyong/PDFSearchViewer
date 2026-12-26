@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -146,6 +147,10 @@ class SearchPanel(QWidget):
         opts.addWidget(self.ignore_page_breaks)
 
         style_box = QGroupBox("样式范围")
+        style_box.setToolTip(
+            "匹配范围的一部分。勾选后只在符合的文字上搜索，修改后会重新搜索。"
+            "搜完后要比对字体、字号、字色，请用右侧「分组比对」。"
+        )
         form = QFormLayout(style_box)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -154,9 +159,10 @@ class SearchPanel(QWidget):
         )
         self.use_style = QCheckBox("限定样式")
         self.use_style.setToolTip(
-            "只在符合字体、字号、字色的文字上匹配。几项都填写时须同时满足。"
-            "字体、字色各自可以写多个，满足其一即可。"
+            "这是匹配范围：只在符合字体、字号、字色的文字上匹配。"
+            "几项都填写时须同时满足。字体、字色各自可以写多个，满足其一即可。"
             "范围外的文字不参与匹配，表达式也不能跨过。修改后会重新搜索。"
+            "搜完后若要看命中的字体、字号、字色是否一致，请用右侧「分组比对」。"
         )
         self.font_edit = QLineEdit()
         self.font_edit.setPlaceholderText("字体名子串，逗号分隔")
@@ -190,10 +196,13 @@ class SearchPanel(QWidget):
         form.addRow("字色", self.color_edit)
 
         region_box = QGroupBox("坐标范围")
+        region_box.setToolTip(
+            "匹配范围的一部分。勾选后只在矩形内的文字上搜索。修改后会重新搜索。"
+        )
         region_outer = QVBoxLayout(region_box)
         self.use_region = QCheckBox("限定坐标")
         self.use_region.setToolTip(
-            "只匹配字符中心落在矩形内的文字。"
+            "这是匹配范围：只匹配字符中心落在矩形内的文字。"
             "范围外的文字不参与匹配，表达式也不能跨过。"
             "单页浏览：对全部页有效（左右栏同步）。"
             "书籍或对页：只写入本侧，对侧需另行框选。修改后会重新搜索。"
@@ -260,6 +269,9 @@ class SearchPanel(QWidget):
         region_outer.addLayout(region_grid)
 
         page_box = QGroupBox("页码")
+        page_box.setToolTip(
+            "偏置换算图书页码。「限定页码」属于匹配范围，只在指定页上搜索。"
+        )
         page_form = QFormLayout(page_box)
         page_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         page_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -290,7 +302,7 @@ class SearchPanel(QWidget):
         self._default_page_to: int | None = None
         self.use_page_range = QCheckBox("限定页码")
         self.use_page_range.setToolTip(
-            "只在从…到…的图书页码上匹配。"
+            "这是匹配范围：只在从…到…的图书页码上匹配。"
             "范围外的页不参与匹配，表达式也不能跨过。修改后会重新搜索。"
         )
         page_row.addWidget(self.use_page_range)
@@ -342,11 +354,33 @@ class SearchPanel(QWidget):
         layout.addWidget(QLabel("搜索"))
         layout.addWidget(self.pattern)
         layout.addLayout(opts)
+        self.bounds_toggle = QToolButton()
+        self.bounds_toggle.setText("匹配范围")
+        self.bounds_toggle.setCheckable(True)
+        self.bounds_toggle.setChecked(False)
+        self.bounds_toggle.setAutoRaise(True)
+        self.bounds_toggle.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self.bounds_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.bounds_toggle.setToolTip(
+            "和检索式一起决定哪些文字可以配上。"
+            "范围外的文字不参与匹配，表达式也不能跨过。修改后会重新搜索。"
+            "搜完后分类比对请用右侧「分组比对」。点击展开或收起。"
+        )
+        self.bounds_toggle.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        self.bounds_label = self.bounds_toggle
+        self._bounds_boxes = (style_box, region_box, page_box)
+        self.bounds_toggle.toggled.connect(self.set_bounds_open)
+        layout.addWidget(self.bounds_toggle)
         layout.addWidget(style_box)
         layout.addWidget(region_box)
         layout.addWidget(page_box)
         layout.addLayout(btn_row)
         layout.addWidget(self.batch_box)
+        self.set_bounds_open(False)
 
         self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
         self.page_to_end.toggled.connect(self._on_page_to_end_toggled)
@@ -437,6 +471,22 @@ class SearchPanel(QWidget):
     def page_offset_value(self) -> int:
         return int(self.page_offset.value())
 
+    def bounds_open(self) -> bool:
+        return self.bounds_toggle.isChecked()
+
+    def set_bounds_open(self, opened: bool) -> None:
+        """Show or hide style, region, and page bounds. Default is collapsed."""
+        opened = bool(opened)
+        self.bounds_toggle.blockSignals(True)
+        self.bounds_toggle.setChecked(opened)
+        self.bounds_toggle.blockSignals(False)
+        self.bounds_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow
+        )
+        for box in self._bounds_boxes:
+            box.setVisible(opened)
+        self.updateGeometry()
+
     def _on_style_toggled(self, checked: bool) -> None:
         for w in self._style_widgets:
             w.setEnabled(checked)
@@ -498,6 +548,7 @@ class SearchPanel(QWidget):
             self._write_side_spins("left", box)
         if side in ("both", "right"):
             self._write_side_spins("right", box)
+        self.set_bounds_open(True)
         if apply:
             self.filters_changed.emit()
 
@@ -529,6 +580,7 @@ class SearchPanel(QWidget):
             self.color_edit.blockSignals(True)
             self.color_edit.setText(color_to_hex(color))
             self.color_edit.blockSignals(False)
+        self.set_bounds_open(True)
         if apply:
             self.filters_changed.emit()
 
@@ -677,6 +729,8 @@ class SearchPanel(QWidget):
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
+        if params.use_style or params.use_region or params.use_page_range:
+            self.set_bounds_open(True)
 
     def build_search_query(self) -> SearchQuery:
         """Text options only. Style, region, and page range are match bounds."""
