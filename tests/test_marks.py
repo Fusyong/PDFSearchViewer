@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
@@ -79,11 +80,54 @@ def test_stats_panel_lists_mark_groups(qapp: QApplication):
     assert panel.group_by.itemText(index) == "按信息"
     panel.group_by.setCurrentIndex(index)
     qapp.processEvents()
-    labels = [panel.table.item(row, 0).text() for row in range(panel.table.rowCount())]
+    labels = [panel.table.item(row, 1).text() for row in range(panel.table.rowCount())]
     assert labels.count("勘误") == 1
     assert EMPTY_MARK_LABEL in labels
     assert UNMARKED_LABEL in labels
     assert "标记 3 未标记 1" in panel.summary.text()
+
+
+def test_stats_header_sorts_by_label_and_count(qapp: QApplication):
+    panel = StatsPanel()
+    panel.set_hits(
+        [
+            Hit(1, 0, "乙", "乙", (0, 0, 1, 1), 0, 1, "F", 10.0, 0),
+            Hit(2, 0, "甲", "甲", (0, 0, 1, 1), 0, 1, "F", 9.0, 0),
+            Hit(3, 0, "甲", "甲", (0, 0, 1, 1), 0, 1, "F", 9.0, 0),
+            Hit(4, 0, "丙", "丙", (0, 0, 1, 1), 0, 1, "F", 12.0, 0),
+        ]
+    )
+    labels = lambda: [panel.table.item(row, 1).text() for row in range(panel.table.rowCount())]
+    ids = lambda: [panel.table.item(row, 0).text() for row in range(panel.table.rowCount())]
+    assert labels() == ["乙", "甲", "丙"]
+    assert ids() == ["1", "2", "3"]
+
+    header = panel.table.horizontalHeader()
+    header.sectionClicked.emit(1)
+    assert labels() == ["丙", "乙", "甲"]
+    header.sectionClicked.emit(1)
+    assert labels() == ["甲", "乙", "丙"]
+
+    counts = lambda: [int(panel.table.item(row, 2).text()) for row in range(panel.table.rowCount())]
+    header.sectionClicked.emit(2)
+    assert counts() == [1, 1, 2]
+    header.sectionClicked.emit(2)
+    assert counts() == [2, 1, 1]
+    assert labels()[0] == "甲"
+    assert ids()[0] == "2"
+
+    selected: list[set[int] | None] = []
+    panel.filter_requested.connect(selected.append)
+    panel.table.selectRow(0)
+    assert selected[-1] == {2, 3}
+
+    header.sectionClicked.emit(0)
+    assert ids() == ["1", "2", "3"]
+    assert labels() == ["乙", "甲", "丙"]
+
+    panel.group_by.setCurrentIndex(panel.group_by.findData("size"))
+    header.sectionClicked.emit(1)
+    assert labels() == ["9.00 pt", "10.00 pt", "12.00 pt"]
 
 
 def test_tile_shows_only_the_page_and_one_mark_box(qapp: QApplication):
@@ -105,6 +149,30 @@ def test_tile_shows_only_the_page_and_one_mark_box(qapp: QApplication):
     hit.mark = "勘误"
     tile.update_hit(hit)
     assert tile.mark_cb.toolTip() == "勘误"
+    tile.close()
+
+
+def test_tile_overlays_page_and_mark_on_the_screenshot(qapp: QApplication):
+    tile = HitTile(_hit(7, None, page=4), page_offset=2)
+    tile.setFixedSize(240, 80)
+    pix = QPixmap(220, 60)
+    pix.fill(QColor(40, 40, 40))
+    tile.set_pixmap(pix)
+    tile.show()
+    qapp.processEvents()
+    image = tile.image_label.geometry()
+    shot_x = image.x() + (image.width() - pix.width()) // 2
+    shot_y = image.y() + (image.height() - pix.height()) // 2
+    caption = tile.caption.geometry()
+    mark_right = tile.mark_cb.mapTo(tile, tile.mark_cb.rect().topRight()).x()
+    assert caption.left() == shot_x
+    assert caption.bottom() == shot_y + pix.height() - 1
+    assert caption.right() == mark_right
+    assert caption.width() < pix.width()
+    meta_pos = tile.meta.mapTo(tile, tile.meta.rect().center())
+    mark_pos = tile.mark_cb.mapTo(tile, tile.mark_cb.rect().center())
+    assert caption.contains(meta_pos)
+    assert caption.contains(mark_pos)
     tile.close()
 
 

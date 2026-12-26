@@ -6,11 +6,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -20,7 +21,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -34,8 +34,20 @@ from ..checks import (
     delete_user_check,
     diff_fields,
     path_for_name,
-    save_user_check,
 )
+
+_MARK_COLOR = "#9a6700"
+_SEARCH_OPTION_FIELDS = (
+    "is_regex",
+    "case_insensitive",
+    "whole_word",
+    "strip_whitespace",
+    "collapse_row_col_breaks",
+    "dotall",
+    "ignore_page_breaks",
+)
+_STYLE_DETAIL_FIELDS = ("fonts", "size_min", "size_max", "colors")
+_REGION_AXES = ("x0", "y0", "x1", "y1")
 
 
 class _FieldRow(QWidget):
@@ -44,41 +56,55 @@ class _FieldRow(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.marker = QLabel("")
-        self.marker.setFixedWidth(52)
-        self.marker.setStyleSheet("color: #9a6700; font-weight: 600;")
+        self.marker.setFixedWidth(16)
+        self.marker.setStyleSheet(f"color: {_MARK_COLOR}; font-weight: 600;")
         self.title = QLabel(title)
-        self.title.setMinimumWidth(108)
+        self.title.setMinimumWidth(72)
         self.editor = editor
+        self._base_title = title
         layout.addWidget(self.marker)
         layout.addWidget(self.title)
         layout.addWidget(editor, stretch=1)
 
+    def use_editor_label(self) -> None:
+        """Put the field name on the checkbox itself, as on the search panel."""
+        self.title.hide()
+        self.marker.hide()
+        if isinstance(self.editor, QCheckBox):
+            self.editor.setText(self._base_title)
+
     def set_marked(self, marked: bool) -> None:
-        self.marker.setText("非默认" if marked else "")
+        self.marker.setText("＊" if marked else "")
+        style = f"color: {_MARK_COLOR}; font-weight: 600;" if marked else ""
+        self.title.setStyleSheet(style)
+        if isinstance(self.editor, QCheckBox) and self.editor.text():
+            prefix = "＊ " if marked else ""
+            self.editor.setText(prefix + self._base_title)
+            self.editor.setStyleSheet(style)
 
 
 class CheckDialog(QDialog):
-    """Show every parameter. Rows that match the panel defaults start folded."""
+    """Show every parameter in the same groups as the search panel."""
 
     saved = Signal()
 
     def __init__(
         self,
         params: CheckParams,
-        *,
-        checks_dir: Path,
         parent=None,
+        *,
+        last_page: int | None = None,
     ):
         super().__init__(parent)
-        self._checks_dir = Path(checks_dir)
         self._source = params
         self._source_path = params.path
+        self._last_page = last_page
         self._diff_keys: set[str] = set()
         self._rows: dict[str, _FieldRow] = {}
         self._result_params: CheckParams | None = None
 
         self.setWindowTitle(f"专项检查 — {params.name}")
-        self.resize(520, 640)
+        self.resize(560, 820)
 
         root = QVBoxLayout(self)
         title = QLabel(params.name)
@@ -88,55 +114,41 @@ class CheckDialog(QDialog):
         self._note = QPlainTextEdit()
         self._note.setPlaceholderText("说明")
         self._note.setPlainText(params.note)
-        self._note.setFixedHeight(72)
+        self._note.setFixedHeight(56)
         root.addWidget(self._note)
 
-        self._diff_empty = QLabel("（没有与默认不同的参数）")
-        self._diff_empty.setStyleSheet("color: #666666;")
-        diff_title = QLabel("与默认不同")
-        diff_title.setStyleSheet("font-weight: 600;")
-        self._diff_host = QWidget()
-        self._diff_layout = QVBoxLayout(self._diff_host)
-        self._diff_layout.setContentsMargins(0, 0, 0, 0)
+        legend = QLabel("＊ 与默认不同")
+        legend.setStyleSheet(f"color: {_MARK_COLOR};")
+        root.addWidget(legend)
 
-        self._same_toggle = QToolButton()
-        self._same_toggle.setText("与默认相同的参数")
-        self._same_toggle.setCheckable(True)
-        self._same_toggle.setChecked(False)
-        self._same_toggle.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self._same_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self._same_toggle.toggled.connect(self._on_same_toggled)
-        self._same_host = QWidget()
-        self._same_layout = QVBoxLayout(self._same_host)
-        self._same_layout.setContentsMargins(0, 0, 0, 0)
-        self._same_host.setVisible(False)
+        self._build_rows(params)
 
+        self._groups = [
+            self._build_search_group(),
+            self._build_style_group(),
+            self._build_region_group(),
+            self._build_page_group(),
+        ]
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.addWidget(diff_title)
-        body_layout.addWidget(self._diff_empty)
-        body_layout.addWidget(self._diff_host)
-        body_layout.addWidget(self._same_toggle)
-        body_layout.addWidget(self._same_host)
+        for group in self._groups:
+            body_layout.addWidget(group)
         body_layout.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(body)
         root.addWidget(scroll, stretch=1)
 
-        self._build_rows(params)
-        self._refresh_placement(force=True)
+        self._sync_dependent_editors()
+        self._refresh_marks()
 
         buttons = QHBoxLayout()
         self._delete_btn = QPushButton("删除")
         self._delete_btn.setVisible(not params.builtin and params.path is not None)
         self._delete_btn.clicked.connect(self._delete)
-        save_btn = QPushButton("另存为…")
-        save_btn.clicked.connect(self._save_as)
         cancel_btn = QPushButton("取消")
         cancel_btn.clicked.connect(self.reject)
         search_btn = QPushButton("检索")
@@ -144,7 +156,6 @@ class CheckDialog(QDialog):
         search_btn.clicked.connect(self._search)
         buttons.addWidget(self._delete_btn)
         buttons.addStretch(1)
-        buttons.addWidget(save_btn)
         buttons.addWidget(cancel_btn)
         buttons.addWidget(search_btn)
         root.addLayout(buttons)
@@ -156,8 +167,8 @@ class CheckDialog(QDialog):
     def marked_fields(self) -> set[str]:
         return set(self._diff_keys)
 
-    def same_section_expanded(self) -> bool:
-        return self._same_toggle.isChecked()
+    def group_titles(self) -> list[str]:
+        return [box.title() for box in self._groups]
 
     def current_params(self) -> CheckParams:
         params = CheckParams(
@@ -169,55 +180,141 @@ class CheckDialog(QDialog):
         )
         for key, row in self._rows.items():
             setattr(params, key, _read_editor(key, row.editor))
+        if self._page_to_end.isChecked():
+            params.page_to = None
         return params
-
-    def write_copy(self, name: str) -> Path:
-        """Save the current parameters under ``name``. Overwrites that file."""
-        params = self.current_params()
-        params.name = name.strip()
-        params.builtin = False
-        params.path = None
-        params.check_id = ""
-        path = save_user_check(self._checks_dir, params)
-        self.saved.emit()
-        return path
 
     def _build_rows(self, params: CheckParams) -> None:
         for key in PARAM_FIELDS:
             editor = _make_editor(key)
-            _write_editor(key, editor, getattr(params, key))
+            value = getattr(params, key)
+            if key == "page_to" and value is None and self._last_page is not None:
+                value = self._last_page
+            _write_editor(key, editor, value)
             row = _FieldRow(FIELD_LABELS[key], editor)
+            if isinstance(editor, QCheckBox):
+                row.use_editor_label()
             self._rows[key] = row
             _connect_editor(editor, lambda _value=None, field=key: self._on_field_edited(field))
             if isinstance(editor, (QSpinBox, QDoubleSpinBox)):
                 run_on_return(editor, self._search)
-
-    def _on_same_toggled(self, expanded: bool) -> None:
-        self._same_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        self._page_to_end = QCheckBox("到末页")
+        self._page_to_end.setToolTip(
+            "结束页随当前打开文件的最后一页，换书后仍然适用。"
         )
-        self._same_host.setVisible(expanded)
+        self._page_to_end.setChecked(params.page_to is None)
+        self._page_to_end.toggled.connect(self._on_page_to_end_toggled)
 
-    def _on_field_edited(self, _key: str) -> None:
-        self._refresh_placement(force=False)
+    def _build_search_group(self) -> QGroupBox:
+        box = QGroupBox("搜索")
+        layout = QVBoxLayout(box)
+        layout.addWidget(self._rows["pattern"])
+        options = QGridLayout()
+        for index, key in enumerate(_SEARCH_OPTION_FIELDS):
+            options.addWidget(self._rows[key], index // 2, index % 2)
+        layout.addLayout(options)
+        return box
 
-    def _refresh_placement(self, *, force: bool) -> None:
+    def _build_style_group(self) -> QGroupBox:
+        box = QGroupBox("样式范围")
+        layout = QVBoxLayout(box)
+        layout.addWidget(self._rows["use_style"])
+        for key in _STYLE_DETAIL_FIELDS:
+            layout.addWidget(self._rows[key])
+        return box
+
+    def _build_region_group(self) -> QGroupBox:
+        box = QGroupBox("坐标范围")
+        layout = QVBoxLayout(box)
+        layout.addWidget(self._rows["use_region"])
+        layout.addWidget(self._rows["region_scope"])
+        grid = QGridLayout()
+        grid.addWidget(QLabel("左页"), 0, 1)
+        grid.addWidget(QLabel("右页"), 0, 2)
+        for row, axis in enumerate(_REGION_AXES, start=1):
+            axis_label = QLabel(axis)
+            axis_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            grid.addWidget(axis_label, row, 0)
+            left = self._rows[f"region_left_{axis}"]
+            right = self._rows[f"region_right_{axis}"]
+            left.title.hide()
+            right.title.hide()
+            left.marker.hide()
+            right.marker.hide()
+            grid.addWidget(left, row, 1)
+            grid.addWidget(right, row, 2)
+        layout.addLayout(grid)
+        hint = QLabel("坐标按 PDF 点保存。页面尺寸不同的文件可能需要重新框选。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666666;")
+        layout.addWidget(hint)
+        return box
+
+    def _build_page_group(self) -> QGroupBox:
+        box = QGroupBox("页码")
+        layout = QVBoxLayout(box)
+        layout.addWidget(self._rows["use_page_range"])
+        self._rows["page_from"].title.setText("从")
+        self._rows["page_to"].title.setText("到")
+        self._rows["page_from"].title.setMinimumWidth(20)
+        self._rows["page_to"].title.setMinimumWidth(20)
+        page_row = QHBoxLayout()
+        page_row.addWidget(self._rows["page_from"])
+        page_row.addWidget(self._rows["page_to"])
+        page_row.addWidget(self._page_to_end)
+        page_row.addStretch(1)
+        layout.addLayout(page_row)
+        hint = QLabel("「到末页」使用当前文件的最后一页，不把某一本书的末页码写进检查。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666666;")
+        layout.addWidget(hint)
+        return box
+
+    def _on_field_edited(self, key: str) -> None:
+        if key in {"use_style", "use_region", "use_page_range"}:
+            self._sync_dependent_editors()
+        if key == "page_to" and self._page_to_end.isChecked():
+            self._page_to_end.blockSignals(True)
+            self._page_to_end.setChecked(False)
+            self._page_to_end.blockSignals(False)
+            self._sync_dependent_editors()
+        self._refresh_marks()
+
+    def _on_page_to_end_toggled(self, _checked: bool) -> None:
+        self._sync_dependent_editors()
+        self._refresh_marks()
+
+    def _sync_dependent_editors(self) -> None:
+        style_on = bool(_read_editor("use_style", self._rows["use_style"].editor))
+        region_on = bool(_read_editor("use_region", self._rows["use_region"].editor))
+        page_on = bool(_read_editor("use_page_range", self._rows["use_page_range"].editor))
+        for key in _STYLE_DETAIL_FIELDS:
+            self._rows[key].editor.setEnabled(style_on)
+        self._rows["region_scope"].editor.setEnabled(region_on)
+        for side in ("left", "right"):
+            for axis in _REGION_AXES:
+                self._rows[f"region_{side}_{axis}"].editor.setEnabled(region_on)
+        self._rows["page_from"].editor.setEnabled(page_on)
+        self._page_to_end.setEnabled(page_on)
+        self._rows["page_to"].editor.setEnabled(
+            page_on and not self._page_to_end.isChecked()
+        )
+
+    def _refresh_marks(self) -> None:
         differed = diff_fields(self.current_params())
-        if not force and differed == self._diff_keys:
-            return
-        focus = QApplication.focusWidget()
         self._diff_keys = differed
         for key in PARAM_FIELDS:
-            self._rows[key].setParent(None)
-        for key in PARAM_FIELDS:
-            row = self._rows[key]
-            marked = key in differed
-            row.set_marked(marked)
-            layout = self._diff_layout if marked else self._same_layout
-            layout.addWidget(row)
-        self._diff_empty.setVisible(not differed)
-        if focus is not None:
-            focus.setFocus()
+            self._rows[key].set_marked(key in differed)
+        # Coordinate editors hide their own titles; mark the left cell of a changed axis.
+        for axis in _REGION_AXES:
+            marked = (
+                f"region_left_{axis}" in differed or f"region_right_{axis}" in differed
+            )
+            left = self._rows[f"region_left_{axis}"]
+            left.marker.setVisible(True)
+            left.set_marked(marked)
 
     def _search(self) -> None:
         params = self.current_params()
@@ -226,30 +323,6 @@ class CheckDialog(QDialog):
             return
         self._result_params = params
         self.accept()
-
-    def _save_as(self) -> None:
-        suggestion = self._source.name
-        if not suggestion.endswith("副本"):
-            suggestion = f"{suggestion} 副本"
-        name, ok = QInputDialog.getText(self, "另存为", "名称：", text=suggestion)
-        if not ok:
-            return
-        name = name.strip()
-        if not name:
-            QMessageBox.warning(self, "另存为", "请填写名称")
-            return
-        path = path_for_name(self._checks_dir, name)
-        if path.exists():
-            answer = QMessageBox.question(
-                self,
-                "另存为",
-                f"已有同名检查「{name}」，是否覆盖？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self.write_copy(name)
 
     def _delete(self) -> None:
         if self._source.builtin or self._source_path is None:
@@ -270,6 +343,35 @@ class CheckDialog(QDialog):
             return
         self.saved.emit()
         self.reject()
+
+
+def prompt_save_check_name(
+    parent,
+    checks_dir: Path,
+    *,
+    suggestion: str,
+    title: str = "另存为",
+) -> str | None:
+    """Ask for a check name. None means the user cancelled or the name is unusable."""
+    name, ok = QInputDialog.getText(parent, title, "名称：", text=suggestion)
+    if not ok:
+        return None
+    name = name.strip()
+    if not name:
+        QMessageBox.warning(parent, title, "请填写名称")
+        return None
+    path = path_for_name(checks_dir, name)
+    if path.exists():
+        answer = QMessageBox.question(
+            parent,
+            title,
+            f"已有同名检查「{name}」，是否覆盖？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
+    return name
 
 
 def _make_editor(key: str) -> QWidget:
@@ -329,7 +431,7 @@ def _write_editor(key: str, editor: QWidget, value: object) -> None:
         editor.setCurrentIndex(index if index >= 0 else 0)
         return
     if isinstance(editor, QSpinBox):
-        editor.setValue(int(value))
+        editor.setValue(1 if value is None else int(value))
         return
     if isinstance(editor, QDoubleSpinBox):
         editor.setValue(float(value))

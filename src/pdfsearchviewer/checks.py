@@ -120,7 +120,8 @@ class CheckParams:
     region_right_y1: float = 0.0
     use_page_range: bool = False
     page_from: int = 1
-    page_to: int = 1
+    # None means the last page of whichever file is open.
+    page_to: int | None = None
     builtin: bool = False
     check_id: str = ""
     path: Path | None = None
@@ -158,11 +159,29 @@ def builtin_presets() -> list[CheckParams]:
             builtin=True,
             check_id="era-year-style",
         ),
+        CheckParams(
+            name="“数字+汉字”标题",
+            note="看行首「1绪论」「12方法」这类数字紧接汉字的标题写法是否一致。",
+            pattern=r"^\d{1,2}\c.*",
+            builtin=True,
+            check_id="digit-han-title",
+        ),
     ]
+
+
+_STYLE_DETAIL_FIELDS = frozenset({"fonts", "size_min", "size_max", "colors"})
+_REGION_DETAIL_FIELDS = frozenset(
+    key for key in PARAM_FIELDS if key.startswith("region_")
+)
+_PAGE_DETAIL_FIELDS = frozenset({"page_from", "page_to"})
 
 
 def values_equal(key: str, left: object, right: object) -> bool:
     """Compare one parameter. Floats use the spin box's hundredths."""
+    if key == "page_to":
+        if left is None or right is None:
+            return left is None and right is None
+        return int(left) == int(right)
     spec = _field_type(key)
     if spec is float:
         return abs(float(left) - float(right)) < 0.001
@@ -172,10 +191,20 @@ def values_equal(key: str, left: object, right: object) -> bool:
 def diff_fields(
     params: CheckParams, defaults: CheckParams | None = None
 ) -> set[str]:
-    """Parameter names whose values differ from the search-panel defaults."""
+    """Parameter names whose values differ from the search-panel defaults.
+
+    Detail fields are ignored while their range switch is off, so leftover
+    numbers from the current file are not treated as part of the check.
+    """
     base = app_defaults() if defaults is None else defaults
     differed: set[str] = set()
     for key in PARAM_FIELDS:
+        if key in _STYLE_DETAIL_FIELDS and not params.use_style:
+            continue
+        if key in _REGION_DETAIL_FIELDS and not params.use_region:
+            continue
+        if key in _PAGE_DETAIL_FIELDS and not params.use_page_range:
+            continue
         if not values_equal(key, getattr(params, key), getattr(base, key)):
             differed.add(key)
     return differed
@@ -227,6 +256,10 @@ def params_from_dict(
         params.note = note
     for key in PARAM_FIELDS:
         if key not in data:
+            continue
+        # JSON null means "to the last page of the open file".
+        if key == "page_to" and data[key] is None:
+            params.page_to = None
             continue
         coerced = _coerce(key, data[key])
         if coerced is None:
@@ -363,6 +396,8 @@ def install_imported_checks(
 def _field_type(key: str) -> type:
     # Annotations are strings until resolved; bool must stay bool so JSON
     # false is not dropped as a non-string.
+    if key == "page_to":
+        return int
     kind = _FIELD_TYPES[key]
     if kind in (bool, int, float, str):
         return kind

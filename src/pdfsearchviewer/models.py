@@ -236,7 +236,7 @@ class CameraSettings:
     pan_x: float = 0.0
     pan_y: float = 0.0
     tile_w: int = 220
-    tile_h: int = 120
+    tile_h: int = 60
     columns: int = 4  # lane count: columns when ROW, rows when COLUMN (ignored in BOOK)
     view_mode: ViewMode = ViewMode.LOCAL
     align: AlignMode = AlignMode.LEFT

@@ -13,6 +13,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pdfsearchviewer.checks import (
+    PARAM_FIELDS,
     CheckParams,
     app_defaults,
     builtin_presets,
@@ -26,6 +27,7 @@ from pdfsearchviewer.checks import (
     path_for_name,
     safe_stem,
     save_user_check,
+    values_equal,
 )
 from pdfsearchviewer.page_numbers import to_pdf_page
 from pdfsearchviewer.regex_locale import expand_locale_escapes
@@ -45,11 +47,22 @@ def test_builtin_presets_differ_only_by_pattern():
         "图表序号形式",
         "章节序号体例",
         "纪年写法",
+        "“数字+汉字”标题",
     ]
     for preset in builtin_presets():
         assert preset.builtin
         assert diff_fields(preset) == {"pattern"}
         re.compile(expand_locale_escapes(preset.pattern))
+    title = next(
+        item for item in builtin_presets() if item.check_id == "digit-han-title"
+    )
+    compiled = re.compile(expand_locale_escapes(title.pattern), re.MULTILINE)
+    assert compiled.search("1绪论")
+    assert compiled.search("12方法")
+    assert compiled.search("前言\n3结果")
+    assert compiled.search("12 方法") is None
+    assert compiled.search("第一章") is None
+    assert compiled.search("123标题") is None
 
 
 def test_diff_fields_ignores_unchanged_flags():
@@ -266,6 +279,8 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     )
     panel.apply_check(custom)
     assert panel.page_offset_value() == 4
+    assert not panel.page_to_end.isChecked()
+    assert panel.page_to.isEnabled()
     query = panel.build_search_query()
     assert query.pattern == "图"
     assert not query.is_regex
@@ -286,27 +301,79 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     assert page_from == max(0, to_pdf_page(3, 4))
     assert page_to == max(0, to_pdf_page(8, 4))
 
+    captured = panel.capture_check()
+    for key in PARAM_FIELDS:
+        assert values_equal(key, getattr(captured, key), getattr(custom, key))
+    assert panel.page_offset_value() == 4
 
-def test_dialog_marks_nondefaults_and_starts_collapsed(qapp, tmp_path: Path):
+
+def test_page_to_end_follows_the_open_file(qapp, tmp_path: Path):
+    panel = SearchPanel(recent_path=tmp_path / "recent.json")
+    panel.set_page_count(20)
+    assert panel.page_to.value() == 20
+    assert panel.page_to_end.isChecked()
+    assert not panel.page_to.isEnabled()
+    captured = panel.capture_check()
+    assert captured.page_to is None
+
+    panel.use_page_range.setChecked(True)
+    panel.page_from.setValue(3)
+    captured = panel.capture_check()
+    assert captured.page_to is None
+    path = save_user_check(tmp_path, CheckParams(name="到末页", pattern="图", use_page_range=True, page_from=3, page_to=None))
+    loaded = load_user_checks(tmp_path)[0]
+    assert loaded.page_to is None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["page_to"] is None
+
+    other = SearchPanel(recent_path=tmp_path / "recent-other.json")
+    other.set_page_count(8)
+    other.apply_check(loaded)
+    assert other.page_from.value() == 3
+    assert other.page_to.value() == 8
+    assert other.page_to_end.isChecked()
+    assert not other.page_to.isEnabled()
+    assert other.use_page_range.isChecked()
+
+    other.page_to_end.setChecked(False)
+    other.page_to.setValue(6)
+    captured = other.capture_check()
+    assert captured.page_to == 6
+
+
+def test_dialog_groups_parameters_and_marks_nondefaults(qapp, tmp_path: Path):
     preset = builtin_presets()[1]
-    dialog = CheckDialog(preset, checks_dir=tmp_path)
+    dialog = CheckDialog(preset)
     try:
+        assert dialog.group_titles() == ["搜索", "样式范围", "坐标范围", "页码"]
         assert dialog.marked_fields() == {"pattern"}
-        assert not dialog.same_section_expanded()
-        assert dialog._rows["pattern"].parent() is dialog._diff_host
+        assert dialog._rows["pattern"].marker.text() == "＊"
+        assert dialog._rows["whole_word"].editor.text() == "整词匹配"
+        button_texts = [
+            button.text()
+            for button in dialog.findChildren(type(dialog._delete_btn))
+        ]
+        assert "另存为…" not in button_texts
+        assert "取消" in button_texts
+        assert "检索" in button_texts
         dialog._rows["whole_word"].editor.setChecked(True)
         assert "whole_word" in dialog.marked_fields()
-        assert dialog._rows["whole_word"].parent() is dialog._diff_host
+        assert dialog._rows["whole_word"].editor.text() == "＊ 整词匹配"
         dialog._rows["pattern"].editor.setText("")
         assert "pattern" not in dialog.marked_fields()
         dialog._note.setPlainText("改过的说明")
-        path = dialog.write_copy("章节副本")
-        assert path.exists()
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        assert saved["name"] == "章节副本"
-        assert saved["note"] == "改过的说明"
-        assert saved["whole_word"] is True
-        assert saved["pattern"] == ""
+        current = dialog.current_params()
+        assert current.note == "改过的说明"
+        assert current.whole_word is True
+        assert current.pattern == ""
+        assert current.page_to is None
+        dialog._rows["use_page_range"].editor.setChecked(True)
+        dialog._page_to_end.setChecked(False)
+        dialog._rows["page_to"].editor.setValue(12)
+        current = dialog.current_params()
+        assert current.use_page_range
+        assert current.page_to == 12
+        assert "page_to" in dialog.marked_fields()
     finally:
         dialog.close()
 
@@ -329,7 +396,13 @@ def test_toolbar_hidden_until_view_menu(qapp, tmp_path: Path):
             for action in window._checks_menu.actions()
             if action.text()
         ]
-        assert check_names[:3] == ["图表序号形式", "章节序号体例", "纪年写法"]
+        assert check_names[:4] == [
+            "图表序号形式",
+            "章节序号体例",
+            "纪年写法",
+            "“数字+汉字”标题",
+        ]
+        assert "当前搜索另存为…" in check_names
         assert "导出用户检查…" in check_names
         assert "导入用户检查…" in check_names
         export_act = next(
@@ -343,6 +416,123 @@ def test_toolbar_hidden_until_view_menu(qapp, tmp_path: Path):
         window._toolbar.setVisible(False)
         assert window._toolbar.isHidden()
         assert not window._show_toolbar_act.isChecked()
+    finally:
+        window.close()
+        window.cache.close()
+
+
+def test_save_current_search_as_check(qapp, tmp_path: Path, monkeypatch):
+    checks_dir = tmp_path / "checks"
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=checks_dir,
+    )
+    try:
+        panel = window.search_panel
+        panel.page_offset.setValue(5)
+        panel.set_page_count(20)
+        panel.pattern.setEditText(r"第\d+章")
+        panel.whole_word.setChecked(True)
+        panel.use_style.setChecked(True)
+        panel.font_edit.setText("宋体")
+        panel.use_page_range.setChecked(True)
+        panel.page_from.setValue(2)
+        panel.page_to_end.setChecked(False)
+        panel.page_to.setValue(9)
+
+        monkeypatch.setattr(
+            "pdfsearchviewer.ui.main_window.prompt_save_check_name",
+            lambda *args, **kwargs: "章节检查",
+        )
+        window.save_current_search_as_check()
+        qapp.processEvents()
+        saved = load_user_checks(checks_dir)
+        assert len(saved) == 1
+        got = saved[0]
+        assert got.name == "章节检查"
+        assert got.pattern == r"第\d+章"
+        assert got.whole_word
+        assert got.use_style
+        assert got.fonts == "宋体"
+        assert got.use_page_range
+        assert got.page_from == 2
+        assert got.page_to == 9
+        payload = json.loads(got.path.read_text(encoding="utf-8"))
+        assert "page_offset" not in payload
+        assert window.statusBar().currentMessage() == "已另存专项检查「章节检查」"
+        check_names = [
+            action.text()
+            for action in window._checks_menu.actions()
+            if action.text()
+        ]
+        assert "章节检查" in check_names
+
+        restored = SearchPanel(recent_path=tmp_path / "recent.json")
+        restored.page_offset.setValue(5)
+        restored.apply_check(got)
+        assert restored.pattern.currentText() == r"第\d+章"
+        assert restored.whole_word.isChecked()
+        assert restored.font_edit.text() == "宋体"
+        assert restored.page_from.value() == 2
+        assert restored.page_to.value() == 9
+        assert not restored.page_to_end.isChecked()
+        assert restored.page_offset_value() == 5
+    finally:
+        window.close()
+        window.cache.close()
+
+
+def test_save_current_search_requires_pattern(qapp, tmp_path: Path, monkeypatch):
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+    )
+    seen: list[str] = []
+
+    def _info(_parent, title, text):
+        seen.append(text)
+        return None
+
+    try:
+        monkeypatch.setattr(
+            "pdfsearchviewer.ui.main_window.QMessageBox.information", _info
+        )
+        monkeypatch.setattr(
+            "pdfsearchviewer.ui.main_window.prompt_save_check_name",
+            lambda *args, **kwargs: "不应保存",
+        )
+        window.save_current_search_as_check()
+        assert seen == ["请输入搜索式"]
+        assert load_user_checks(tmp_path / "checks") == []
+    finally:
+        window.close()
+        window.cache.close()
+
+
+def test_save_current_search_refuses_batch(qapp, tmp_path: Path, monkeypatch):
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+    )
+    seen: list[str] = []
+
+    def _info(_parent, title, text):
+        seen.append(text)
+        return None
+
+    try:
+        window.search_panel.pattern.setEditText("图")
+        window._batch_results = [object()]
+        monkeypatch.setattr(
+            "pdfsearchviewer.ui.main_window.QMessageBox.information", _info
+        )
+        monkeypatch.setattr(
+            "pdfsearchviewer.ui.main_window.prompt_save_check_name",
+            lambda *args, **kwargs: "不应保存",
+        )
+        window.save_current_search_as_check()
+        assert seen and "批处理" in seen[0]
+        assert load_user_checks(tmp_path / "checks") == []
     finally:
         window.close()
         window.cache.close()

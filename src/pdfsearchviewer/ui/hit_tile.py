@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal, QSize
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal, QSize
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -102,30 +104,37 @@ class HitTile(QFrame):
         self._page_offset = page_offset
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(QSize(240, 160))
+        self.setFixedSize(QSize(240, 80))
 
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(0)
         self.image_label = QLabel()
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setMinimumSize(200, 100)
+        self.image_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.meta = QLabel()
         self.meta.setWordWrap(False)
-        self.meta.setStyleSheet("font-size: 11px;")
+        self.meta.setStyleSheet("font-size: 11px; background: transparent;")
         self.mark_cb = QCheckBox("标记")
+        self.mark_cb.setStyleSheet("background: transparent;")
         self.mark_cb.clicked.connect(self._on_mark_clicked)
 
-        row = QWidget()
-        hl = QHBoxLayout(row)
-        hl.setContentsMargins(0, 0, 0, 0)
+        self.caption = QWidget(self)
+        self.caption.setObjectName("hitCaption")
+        self.caption.setStyleSheet(
+            "#hitCaption { background-color: rgba(255, 255, 255, 110); }"
+        )
+        hl = QHBoxLayout(self.caption)
+        hl.setContentsMargins(4, 0, 0, 0)
         hl.setSpacing(8)
         hl.addWidget(self.meta)
         hl.addWidget(self.mark_cb)
-        hl.addStretch(1)
 
-        layout.addWidget(self.image_label, stretch=1)
-        layout.addWidget(row)
+        layout.addWidget(self.image_label, 0, 0)
         self.update_hit(hit, page_offset)
+        self._place_caption()
 
     def set_page_offset(self, offset: int) -> None:
         self._page_offset = offset
@@ -149,9 +158,45 @@ class HitTile(QFrame):
         self.mark_cb.setChecked(hit.mark is not None)
         self.mark_cb.setToolTip("" if hit.mark is None else (hit.mark.strip() or EMPTY_MARK_LABEL))
         self.mark_cb.blockSignals(False)
+        self._place_caption()
 
     def set_pixmap(self, pix: QPixmap) -> None:
         self.image_label.setPixmap(pix)
+        self._place_caption()
+
+    def _screenshot_rect(self) -> QRect:
+        """Painted screenshot inside the image label, in tile coordinates."""
+        label = self.image_label
+        geo = label.geometry()
+        pix = label.pixmap()
+        if pix is None or pix.isNull():
+            return geo
+        width = min(pix.width(), geo.width())
+        height = min(pix.height(), geo.height())
+        x = geo.x() + max(0, (geo.width() - pix.width()) // 2)
+        y = geo.y() + max(0, (geo.height() - pix.height()) // 2)
+        return QRect(x, y, width, height)
+
+    def _place_caption(self) -> None:
+        shot = self._screenshot_rect()
+        hint = self.caption.sizeHint()
+        width = min(max(hint.width(), 1), max(shot.width(), 1))
+        height = min(max(hint.height(), 1), max(shot.height(), 1))
+        self.caption.setGeometry(
+            shot.x(),
+            shot.y() + shot.height() - height,
+            width,
+            height,
+        )
+        self.caption.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_caption()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._place_caption()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -169,6 +214,7 @@ class HitTile(QFrame):
             self.setStyleSheet("HitTile { border: 2px solid #d97706; }")
         else:
             self.setStyleSheet("")
+        self._place_caption()
 
     def _on_mark_clicked(self, _checked: bool = False) -> None:
         if self.mark_cb.isChecked():

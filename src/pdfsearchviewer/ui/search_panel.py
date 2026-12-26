@@ -280,6 +280,12 @@ class SearchPanel(QWidget):
         self.page_to.setRange(-99999, 99999)
         self.page_to.setValue(1)
         fit_field(self.page_to, "-0000")
+        self.page_to.setEnabled(False)
+        self.page_to_end = QCheckBox("到末页")
+        self.page_to_end.setChecked(True)
+        self.page_to_end.setToolTip(
+            "结束页随当前文件的最后一页。取消勾选后可指定固定页码。"
+        )
         self._page_count = 0
         self._default_page_to: int | None = None
         self.use_page_range = QCheckBox("限定页码")
@@ -292,6 +298,7 @@ class SearchPanel(QWidget):
         page_row.addWidget(self.page_from)
         page_row.addWidget(QLabel("到"))
         page_row.addWidget(self.page_to)
+        page_row.addWidget(self.page_to_end)
         page_row.addStretch(1)
         page_form.addRow("偏置", self.page_offset)
         page_form.addRow(page_row)
@@ -342,6 +349,7 @@ class SearchPanel(QWidget):
         layout.addWidget(self.batch_box)
 
         self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
+        self.page_to_end.toggled.connect(self._on_page_to_end_toggled)
         self._connect_filter_signals()
         self._bind_enter_actions()
 
@@ -378,7 +386,15 @@ class SearchPanel(QWidget):
     def set_page_count(self, page_count: int) -> None:
         """Remember document length; set page-range end to last display page."""
         self._page_count = max(0, int(page_count))
+        self.page_to_end.blockSignals(True)
+        self.page_to_end.setChecked(True)
+        self.page_to_end.blockSignals(False)
+        self.page_to.setEnabled(False)
         self._apply_page_to_max()
+
+    def last_display_page(self) -> int | None:
+        """Last book page of the open file, or None if no file is open."""
+        return self._display_page_max()
 
     def _display_page_max(self) -> int | None:
         if self._page_count <= 0:
@@ -389,21 +405,34 @@ class SearchPanel(QWidget):
         hi = self._display_page_max()
         if hi is None:
             return
+        self._default_page_to = hi
+        if not self.page_to_end.isChecked():
+            return
         self.page_to.blockSignals(True)
         self.page_to.setValue(hi)
         self.page_to.blockSignals(False)
-        self._default_page_to = hi
 
     def _on_offset_sync_page_to(self, *_args) -> None:
         hi = self._display_page_max()
         if hi is None:
             return
-        # Keep following the document end while user has not overridden it
-        if self._default_page_to is None or self.page_to.value() == self._default_page_to:
+        # Keep following the document end while 「到末页」 is on.
+        if self.page_to_end.isChecked():
             self.page_to.blockSignals(True)
             self.page_to.setValue(hi)
             self.page_to.blockSignals(False)
         self._default_page_to = hi
+
+    def _on_page_to_end_toggled(self, checked: bool) -> None:
+        self.page_to.setEnabled(not checked)
+        if checked:
+            hi = self._display_page_max()
+            if hi is not None:
+                self.page_to.blockSignals(True)
+                self.page_to.setValue(hi)
+                self.page_to.blockSignals(False)
+                self._default_page_to = hi
+        self.filters_changed.emit()
 
     def page_offset_value(self) -> int:
         return int(self.page_offset.value())
@@ -536,6 +565,39 @@ class SearchPanel(QWidget):
             return left or right
         return left
 
+    def capture_check(self, *, name: str = "", note: str = "") -> CheckParams:
+        """Copy the panel into a check. Page offset stays with the open book."""
+        return CheckParams(
+            name=name,
+            note=note,
+            pattern=self.pattern.currentText(),
+            is_regex=self.is_regex.isChecked(),
+            case_insensitive=self.case_insensitive.isChecked(),
+            whole_word=self.whole_word.isChecked(),
+            collapse_row_col_breaks=self.collapse_row_col.isChecked(),
+            dotall=self.dotall.isChecked(),
+            ignore_page_breaks=self.ignore_page_breaks.isChecked(),
+            strip_whitespace=self.strip_ws.isChecked(),
+            use_style=self.use_style.isChecked(),
+            fonts=self.font_edit.text(),
+            size_min=float(self.size_min.value()),
+            size_max=float(self.size_max.value()),
+            colors=self.color_edit.text(),
+            use_region=self.use_region.isChecked(),
+            region_scope=self._region_scope.value,
+            region_left_x0=float(self.region_left_x0.value()),
+            region_left_y0=float(self.region_left_y0.value()),
+            region_left_x1=float(self.region_left_x1.value()),
+            region_left_y1=float(self.region_left_y1.value()),
+            region_right_x0=float(self.region_right_x0.value()),
+            region_right_y0=float(self.region_right_y0.value()),
+            region_right_x1=float(self.region_right_x1.value()),
+            region_right_y1=float(self.region_right_y1.value()),
+            use_page_range=self.use_page_range.isChecked(),
+            page_from=int(self.page_from.value()),
+            page_to=None if self.page_to_end.isChecked() else int(self.page_to.value()),
+        )
+
     def apply_check(self, params: CheckParams) -> None:
         """Copy a check onto the panel. Page offset stays with the open book.
 
@@ -562,6 +624,7 @@ class SearchPanel(QWidget):
             self.use_page_range,
             self.page_from,
             self.page_to,
+            self.page_to_end,
         )
         for widget in widgets:
             widget.blockSignals(True)
@@ -601,7 +664,15 @@ class SearchPanel(QWidget):
             self.region_right_y1.setValue(params.region_right_y1)
             if params.use_page_range:
                 self.page_from.setValue(params.page_from)
-                self.page_to.setValue(params.page_to)
+                to_end = params.page_to is None
+                self.page_to_end.setChecked(to_end)
+                self.page_to.setEnabled(not to_end)
+                if to_end:
+                    last = self._display_page_max()
+                    if last is not None:
+                        self.page_to.setValue(last)
+                else:
+                    self.page_to.setValue(params.page_to)
             self.use_page_range.setChecked(params.use_page_range)
         finally:
             for widget in widgets:
@@ -644,7 +715,12 @@ class SearchPanel(QWidget):
         page_from = page_to = None
         if self.use_page_range.isChecked():
             page_from = to_pdf_page(self.page_from.value(), offset)
-            page_to = to_pdf_page(self.page_to.value(), offset)
+            end_page = self.page_to.value()
+            if self.page_to_end.isChecked():
+                last = self._display_page_max()
+                if last is not None:
+                    end_page = last
+            page_to = to_pdf_page(end_page, offset)
             if page_to < page_from:
                 page_from, page_to = page_to, page_from
             page_from = max(0, page_from)

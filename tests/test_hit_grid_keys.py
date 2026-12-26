@@ -10,7 +10,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from pdfsearchviewer.models import CameraSettings, Hit, LayoutMode, ViewMode
-from pdfsearchviewer.ui.hit_grid import HitGrid, arrow_step, next_hit_in_direction
+from pdfsearchviewer.ui.hit_grid import (
+    HitGrid,
+    arrow_step,
+    next_hit_in_direction,
+    tile_outer_size,
+)
 
 
 @pytest.fixture(scope="module")
@@ -360,3 +365,18 @@ def test_arrow_with_no_selection_enters_the_grid(qapp: QApplication):
     grid.close()
     grid.deleteLater()
     qapp.processEvents()
+
+
+def test_tile_padding_matches_on_every_side(qapp: QApplication):
+    grid = HitGrid()
+    cam = CameraSettings(tile_w=220, tile_h=60)
+    grid.set_camera(cam)
+    grid.set_hits([_hit(1, 0)])
+    _show(grid, qapp)
+    tile = grid._tiles[1]
+    outer = tile_outer_size(cam.tile_w, cam.tile_h)
+    assert tile.size() == outer
+    extra_w = tile.width() - cam.tile_w
+    extra_h = tile.height() - cam.tile_h
+    assert extra_w == extra_h
+    _close(grid, qapp)

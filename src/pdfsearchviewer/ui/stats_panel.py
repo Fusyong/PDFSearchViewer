@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -29,17 +29,22 @@ def _hover_tip(label: str, count: int) -> str:
     )
 
 
-class _RowNumberHeader(QHeaderView):
-    """Row-number column. Width follows the largest row label."""
+_SORT_ROLE = Qt.ItemDataRole.UserRole
+_HIT_ROLE = Qt.ItemDataRole.UserRole + 1
 
-    def __init__(self, parent=None):
-        super().__init__(Qt.Orientation.Vertical, parent)
 
-    def sizeHint(self):
-        hint = super().sizeHint()
-        rows = max(self.count(), 1)
-        text = self.fontMetrics().horizontalAdvance(str(rows))
-        return QSize(max(hint.width(), text + 16), hint.height())
+class _SortItem(QTableWidgetItem):
+    """Sort by the value stored in UserRole, not by the displayed text."""
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        left = self.data(_SORT_ROLE)
+        right = other.data(_SORT_ROLE) if isinstance(other, QTableWidgetItem) else None
+        if left is None or right is None:
+            return super().__lt__(other)
+        try:
+            return left < right
+        except TypeError:
+            return str(left) < str(right)
 
 
 class StatsPanel(QWidget):
@@ -65,9 +70,9 @@ class StatsPanel(QWidget):
         top.addWidget(QLabel("分组"))
         top.addWidget(self.group_by, stretch=1)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setVerticalHeader(_RowNumberHeader(self.table))
-        self.table.setHorizontalHeaderLabels(["分组", "数量"])
+        self.table = QTableWidget(0, 3)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setHorizontalHeaderLabels(["序号", "分组", "数量"])
         self.table.setWordWrap(False)
         # 列比文字窄时右侧省略，悬停仍是全文；右栏拉宽后这一列跟着变宽。
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -80,8 +85,13 @@ class StatsPanel(QWidget):
         self.table.itemSelectionChanged.connect(self._on_select)
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeaderItem(0).setToolTip("原始顺序。点击此栏可恢复。")
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.sectionClicked.connect(self._sort_by_section)
 
         self.clear_filter_btn_hint = QLabel("点击行筛选小窗；再点空白取消")
         self.clear_filter_btn_hint.setStyleSheet("color: #666; font-size: 11px;")
@@ -95,6 +105,8 @@ class StatsPanel(QWidget):
         self._hits: list[Hit] = []
         self._groups = []
         self._fitting = False
+        self._sort_section = -1
+        self._sort_order = Qt.SortOrder.AscendingOrder
         self._apply_column_widths()
 
     def set_hits(self, hits: list[Hit]) -> None:
@@ -111,51 +123,84 @@ class StatsPanel(QWidget):
     def _refresh_table(self) -> None:
         by = self.group_by.currentData()
         self._groups = group_hits(self._hits, by) if self._hits else []
+        # Sorting moves rows as items are inserted. Fill first, then sort.
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(len(self._groups))
         for i, g in enumerate(self._groups):
             tip = _hover_tip(g.label, g.count)
-            label_item = QTableWidgetItem(g.label)
+            order = i + 1
+            id_item = _SortItem(str(order))
+            id_item.setData(_SORT_ROLE, order)
+            id_item.setToolTip("原始顺序")
+            id_item.setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            label_item = _SortItem(g.label)
+            label_item.setData(_SORT_ROLE, _label_sort_key(by, g.key, g.label))
+            label_item.setData(_HIT_ROLE, list(g.hit_ids))
             label_item.setToolTip(tip)
-            count_item = QTableWidgetItem(str(g.count))
+            count_item = _SortItem(str(g.count))
+            count_item.setData(_SORT_ROLE, g.count)
             count_item.setToolTip(tip)
             count_item.setTextAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
-            self.table.setItem(i, 0, label_item)
-            self.table.setItem(i, 1, count_item)
+            self.table.setItem(i, 0, id_item)
+            self.table.setItem(i, 1, label_item)
+            self.table.setItem(i, 2, count_item)
+        if self._sort_section >= 0:
+            self.table.sortItems(self._sort_section, self._sort_order)
+            header = self.table.horizontalHeader()
+            header.blockSignals(True)
+            header.setSortIndicator(self._sort_section, self._sort_order)
+            header.blockSignals(False)
         self._apply_column_widths()
+
+    def _sort_by_section(self, section: int) -> None:
+        if (
+            section == self._sort_section
+            and self._sort_order == Qt.SortOrder.AscendingOrder
+        ):
+            order = Qt.SortOrder.DescendingOrder
+        else:
+            order = Qt.SortOrder.AscendingOrder
+        self._sort_section = section
+        self._sort_order = order
+        header = self.table.horizontalHeader()
+        header.blockSignals(True)
+        header.setSortIndicator(section, order)
+        header.blockSignals(False)
+        self.table.sortItems(section, order)
 
     def _column_bounds(self) -> tuple[int, int, int]:
         fm = self.table.fontMetrics()
         slack = 20
+        id_min = fm.horizontalAdvance("序号") + slack
         group_min = fm.horizontalAdvance("分组") + slack
         count_min = fm.horizontalAdvance("数量") + slack
         count_max = max(count_min, fm.horizontalAdvance("000000") + slack)
-        return group_min, count_min, count_max
+        return id_min, group_min, count_min, count_max
 
     def _content_width(self, column: int) -> int:
         header = self.table.horizontalHeader()
         return max(self.table.sizeHintForColumn(column), header.sectionSizeHint(column))
 
-    def _row_header_width(self) -> int:
-        """Width of the row-number column, sized to the largest row label."""
-        return self.table.verticalHeader().sizeHint().width()
-
     def _apply_column_widths(self) -> None:
-        """Keep the count column readable; the group column fills the pane."""
+        """Keep the sequence and count columns readable; the group column fills the pane."""
         if self._fitting:
             return
         self._fitting = True
         try:
-            group_min, count_min, count_max = self._column_bounds()
-            count_w = min(max(self._content_width(1), count_min), count_max)
-            self.table.setColumnWidth(1, count_w)
+            id_min, group_min, count_min, count_max = self._column_bounds()
+            id_w = max(self._content_width(0), id_min)
+            count_w = min(max(self._content_width(2), count_min), count_max)
+            self.table.setColumnWidth(0, id_w)
+            self.table.setColumnWidth(2, count_w)
             self.table.horizontalHeader().setMinimumSectionSize(group_min)
             # Pane width comes from the splitter; do not shrink-wrap the table.
             self.table.setMinimumWidth(0)
-            row_w = self._row_header_width()
             chrome = self.table.frameWidth() * 2
-            self.setMinimumWidth(group_min + count_min + row_w + chrome + 8)
+            self.setMinimumWidth(id_min + group_min + count_min + chrome + 8)
         finally:
             self._fitting = False
 
@@ -164,5 +209,19 @@ class StatsPanel(QWidget):
         if not rows:
             self.filter_requested.emit(None)
             return
-        g = self._groups[rows[0].row()]
-        self.filter_requested.emit(set(g.hit_ids))
+        item = self.table.item(rows[0].row(), 1)
+        ids = item.data(_HIT_ROLE) if item is not None else None
+        if not ids:
+            self.filter_requested.emit(None)
+            return
+        self.filter_requested.emit(set(ids))
+
+
+def _label_sort_key(by: str, key: str, label: str) -> str | float:
+    """Sort key for the group column. Sizes compare as numbers."""
+    if by == "size":
+        try:
+            return float(key)
+        except ValueError:
+            return label.casefold()
+    return label.casefold()

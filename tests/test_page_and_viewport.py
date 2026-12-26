@@ -157,5 +157,6 @@ def test_camera_default_is_local_left():
     assert cam.view_mode == ViewMode.LOCAL
     assert cam.align == AlignMode.LEFT
     assert cam.zoom == 1.0
+    assert cam.tile_h == 60
     assert default_align_for_view(ViewMode.LOCAL) == AlignMode.LEFT
     assert default_align_for_view(ViewMode.FIT_HEIGHT) == AlignMode.TOP

@@ -17,13 +17,20 @@ from ..models import CameraSettings, Hit, LayoutMode, ViewMode
 from ..page_numbers import spread_left_page, to_display_page
 from .hit_tile import HitTile
 
+# Frame plus equal padding on every side of the screenshot.
+_TILE_CHROME = 20
+
+
+def tile_outer_size(tile_w: int, tile_h: int) -> QSize:
+    return QSize(tile_w + _TILE_CHROME, tile_h + _TILE_CHROME)
+
 
 class _EmptyPageSlot(QFrame):
     """Placeholder for a facing-page cell with no hit."""
 
     def __init__(self, display_page: int | None, tile_w: int, tile_h: int, parent=None):
         super().__init__(parent)
-        self.setFixedSize(QSize(tile_w + 20, tile_h + 60))
+        self.setFixedSize(tile_outer_size(tile_w, tile_h))
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setStyleSheet(
             "_EmptyPageSlot { background: #f3f3f3; border: 1px dashed #bbb; }"
@@ -142,7 +149,7 @@ class HitGrid(QScrollArea):
     def set_camera(self, camera: CameraSettings) -> None:
         self._camera = camera
         for tile in self._tiles.values():
-            tile.setFixedSize(QSize(camera.tile_w + 20, camera.tile_h + 60))
+            tile.setFixedSize(tile_outer_size(camera.tile_w, camera.tile_h))
 
     def set_page_offset(self, offset: int) -> None:
         rebuild = offset != self._page_offset and self._camera.view_mode == ViewMode.BOOK
@@ -202,7 +209,7 @@ class HitGrid(QScrollArea):
 
     def _make_tile(self, hit: Hit) -> HitTile:
         tile = HitTile(hit, page_offset=self._page_offset)
-        tile.setFixedSize(QSize(self._camera.tile_w + 20, self._camera.tile_h + 60))
+        tile.setFixedSize(tile_outer_size(self._camera.tile_w, self._camera.tile_h))
         tile.clicked.connect(self._on_tile_clicked)
         tile.double_clicked.connect(self.hit_activated.emit)
         tile.mark_changed.connect(self._on_tile_mark)

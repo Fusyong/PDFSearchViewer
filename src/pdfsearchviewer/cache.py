@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS searches (
     query_json TEXT NOT NULL,
     created_at REAL NOT NULL,
     batch_json TEXT,
+    source_json TEXT,
     FOREIGN KEY (fingerprint) REFERENCES documents(fingerprint)
 );
 
@@ -84,6 +85,8 @@ class IndexCache:
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(searches)")}
         if cols and "batch_json" not in cols:
             self._conn.execute("ALTER TABLE searches ADD COLUMN batch_json TEXT")
+        if cols and "source_json" not in cols:
+            self._conn.execute("ALTER TABLE searches ADD COLUMN source_json TEXT")
         hit_cols = {row[1] for row in self._conn.execute("PRAGMA table_info(hits)")}
         if hit_cols and "highlight_boxes_json" not in hit_cols:
             self._conn.execute("ALTER TABLE hits ADD COLUMN highlight_boxes_json TEXT")
@@ -141,6 +144,7 @@ class IndexCache:
         hits: list[Hit],
         name: str | None = None,
         batch_json: str | None = None,
+        source_json: str | None = None,
     ) -> int:
         import time
 
@@ -148,11 +152,20 @@ class IndexCache:
         cur = self._conn.execute(
             """
             INSERT INTO searches (
-                fingerprint, name, pattern, query_json, created_at, batch_json
+                fingerprint, name, pattern, query_json, created_at, batch_json,
+                source_json
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (fingerprint, name, query.pattern, qj, time.time(), batch_json),
+            (
+                fingerprint,
+                name,
+                query.pattern,
+                qj,
+                time.time(),
+                batch_json,
+                source_json,
+            ),
         )
         search_id = int(cur.lastrowid)
         for h in hits:
@@ -185,16 +198,38 @@ class IndexCache:
         self._conn.commit()
         return search_id
 
-    def list_searches(self, fingerprint: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            """
-            SELECT id, name, pattern, created_at,
+    def list_searches(self, fingerprint: str | None = None) -> list[dict[str, Any]]:
+        sql = """
+            SELECT searches.id, searches.fingerprint, searches.name, searches.pattern,
+                   searches.created_at, searches.source_json,
+                   documents.path AS document_path,
                    (SELECT COUNT(*) FROM hits WHERE search_id = searches.id) AS hit_count
-            FROM searches WHERE fingerprint = ? ORDER BY created_at DESC
-            """,
-            (fingerprint,),
-        ).fetchall()
+            FROM searches
+            LEFT JOIN documents ON documents.fingerprint = searches.fingerprint
+        """
+        if fingerprint is None:
+            rows = self._conn.execute(
+                sql + " ORDER BY searches.created_at DESC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                sql + " WHERE searches.fingerprint = ? ORDER BY searches.created_at DESC",
+                (fingerprint,),
+            ).fetchall()
         return [dict(r) for r in rows]
+
+    def load_search(self, search_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            """
+            SELECT searches.id, searches.fingerprint, searches.name, searches.pattern,
+                   searches.source_json, documents.path AS document_path
+            FROM searches
+            LEFT JOIN documents ON documents.fingerprint = searches.fingerprint
+            WHERE searches.id = ?
+            """,
+            (search_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
     def load_hits(self, search_id: int) -> list[Hit]:
         rows = self._conn.execute(

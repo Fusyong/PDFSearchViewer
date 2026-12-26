@@ -72,8 +72,11 @@ def test_main_window_center_gets_extra_width(qapp, tmp_path):
         expected = max(window._session_min_h, int(round(full * 2 / 3)))
         assert abs(window.session_list.height() - expected) <= 2
         search_h = window.search_panel.sizeHint().height()
-        assert window._search_scroll.height() >= search_h
-        assert not window._search_scroll.verticalScrollBar().isVisible()
+        scroll = window._search_scroll
+        if scroll.height() >= search_h:
+            assert scroll.verticalScrollBar().maximum() == 0
+        else:
+            assert scroll.verticalScrollBar().maximum() > 0
         assert (
             window.hit_grid.sizePolicy().horizontalPolicy()
             == QSizePolicy.Policy.Expanding
@@ -149,15 +152,37 @@ def test_left_shrinks_by_a_third_and_right_opens_group_labels(qapp, tmp_path):
         narrow_right = max(right_min, 170)
         splitter.setSizes([floor, total - floor - narrow_right, narrow_right])
         qapp.processEvents()
-        narrow_col = window.stats_panel.table.columnWidth(0)
+        narrow_col = window.stats_panel.table.columnWidth(1)
         text_w = window.stats_panel.table.fontMetrics().horizontalAdvance(label)
         wide_right = min(max(text_w + 180, 520), total - floor - center_min)
         splitter.setSizes([floor, total - floor - wide_right, wide_right])
         qapp.processEvents()
-        wide_col = window.stats_panel.table.columnWidth(0)
+        wide_col = window.stats_panel.table.columnWidth(1)
         assert wide_col > narrow_col + 40
         assert wide_col >= text_w
-        assert window.stats_panel.table.item(0, 0).text() == label
+        assert window.stats_panel.table.item(0, 1).text() == label
+    finally:
+        window.close()
+        window.cache.close()
+
+
+def test_left_search_scrolls_when_the_window_is_short(qapp, tmp_path):
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+    )
+    try:
+        window.resize(QSize(1100, 620))
+        window.show()
+        qapp.processEvents()
+        scroll = window._search_scroll
+        bar = scroll.verticalScrollBar()
+        assert bar.maximum() > 0
+        bar.setValue(bar.maximum())
+        qapp.processEvents()
+        button = window.search_panel.search_btn
+        point = button.mapTo(scroll.viewport(), button.rect().center())
+        assert scroll.viewport().rect().contains(point)
     finally:
         window.close()
         window.cache.close()

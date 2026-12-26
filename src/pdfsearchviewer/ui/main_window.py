@@ -62,6 +62,7 @@ from ..checks import (
     load_checks_from_file,
     load_user_checks,
     path_for_name,
+    save_user_check,
 )
 from ..indexer import file_fingerprint, index_pdf
 from ..models import (
@@ -80,7 +81,17 @@ from ..page_numbers import to_display_page
 from ..renderer import PdfRenderSession
 from ..prefs import AppPrefs, default_prefs_path, load_prefs, save_prefs
 from ..search_engine import attach_highlight_boxes, search
-from .check_dialog import CheckDialog
+from ..session_source import (
+    SavedBlank,
+    SavedFile,
+    missing_files,
+    source_from_document_path,
+    source_from_json,
+    source_label,
+    source_tip,
+    source_to_json,
+)
+from .check_dialog import CheckDialog, prompt_save_check_name
 from .fields import fit_field, run_on_return
 from .file_list import FileListPanel
 from .hit_detail_bar import HitDetailBar
@@ -100,8 +111,8 @@ _RIGHT_PREF_WIDTH = 300
 class _ContentHeightScroll(QScrollArea):
     """Search form: height follows the form; width may shrink to two thirds.
 
-    Below the form's own width, the extra fields scroll sideways. The form is
-    not squeezed upward into a vertical scrollbar.
+    Below the form's own width, the extra fields scroll sideways. A short
+    window scrolls the form vertically instead of clipping the lower fields.
     """
 
     def __init__(self, parent=None):
@@ -137,7 +148,9 @@ class _ContentHeightScroll(QScrollArea):
         if child is not None:
             form_w = max(child.minimumSizeHint().width(), child.sizeHint().width())
             hint.setWidth(max(hint.width(), (form_w * 2) // 3))
-        hint.setHeight(self._preferred_height())
+        # Prefer the full form, but allow a short window to shrink this pane
+        # so the vertical scrollbar can reach the lower fields.
+        hint.setHeight(min(self._preferred_height(), 180))
         return hint
 
 
@@ -231,12 +244,13 @@ class MainWindow(QMainWindow):
         self._search_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
+        # A short window must scroll the form, not clip the lower fields.
         self._search_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self._search_scroll.setWidget(self.search_panel)
         self._search_scroll.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
         )
         self.search_panel.installEventFilter(self)
         left_l.addWidget(self._search_scroll, stretch=0)
@@ -260,6 +274,7 @@ class MainWindow(QMainWindow):
         self._left_pane = left
         self._fitting_sessions = False
         left.installEventFilter(self)
+        self._refresh_sessions()
 
         # Center: camera + grid + detail
         center = QWidget()
@@ -444,6 +459,8 @@ class MainWindow(QMainWindow):
             return
         self._split_initialized = True
         self._apply_initial_split()
+        self._lock_search_form_height()
+        self._fit_session_list()
 
     def _apply_initial_split(self) -> None:
         self._apply_pane_limits()
@@ -464,10 +481,17 @@ class MainWindow(QMainWindow):
             watched is self.search_panel
             and event.type() == QEvent.Type.LayoutRequest
         ):
+            self._lock_search_form_height()
             self._search_scroll.updateGeometry()
         elif watched is self._left_pane and event.type() == QEvent.Type.Resize:
             self._fit_session_list()
         return super().eventFilter(watched, event)
+
+    def _lock_search_form_height(self) -> None:
+        """Keep the form at its own height so a short viewport scrolls to it."""
+        hint = self.search_panel.sizeHint().height()
+        if hint > 0 and self.search_panel.minimumHeight() != hint:
+            self.search_panel.setMinimumHeight(hint)
 
     def _fit_session_list(self) -> None:
         """Keep the saved-session list at two thirds of the height it used to fill."""
@@ -621,6 +645,12 @@ class MainWindow(QMainWindow):
                 act.triggered.connect(partial(self._open_check, preset))
                 self._checks_menu.addAction(act)
         self._checks_menu.addSeparator()
+        save_current_act = QAction("当前搜索另存为…", self._checks_menu)
+        save_current_act.setToolTip(
+            "把左侧当前的搜索式、选项和匹配范围存成专项检查。页码偏置仍归当前这本书。"
+        )
+        save_current_act.triggered.connect(self.save_current_search_as_check)
+        self._checks_menu.addAction(save_current_act)
         export_act = QAction("导出用户检查…", self._checks_menu)
         export_act.setEnabled(bool(saved))
         export_act.triggered.connect(self.export_user_checks)
@@ -628,6 +658,40 @@ class MainWindow(QMainWindow):
         import_act = QAction("导入用户检查…", self._checks_menu)
         import_act.triggered.connect(self.import_user_checks)
         self._checks_menu.addAction(import_act)
+
+    def save_current_search_as_check(self) -> None:
+        """Save the left-hand search setup as a user check."""
+        if self._in_batch_run or self._batch_results:
+            QMessageBox.information(
+                self,
+                "另存为专项检查",
+                "批处理不是单条检索。请先关闭条目筛选，或改用普通搜索后再另存。",
+            )
+            return
+        params = self.search_panel.capture_check()
+        pattern = params.pattern.strip()
+        if not pattern:
+            QMessageBox.information(self, "另存为专项检查", "请输入搜索式")
+            return
+        suggestion = pattern if len(pattern) <= 40 else pattern[:40]
+        name = prompt_save_check_name(
+            self,
+            self._checks_dir,
+            suggestion=suggestion,
+            title="另存为专项检查",
+        )
+        if name is None:
+            return
+        params.name = name
+        try:
+            save_user_check(self._checks_dir, params)
+        except OSError as exc:
+            QMessageBox.warning(self, "另存为专项检查", str(exc))
+            return
+        # Rebuild after this menu action returns. Clearing the menu now
+        # would delete the action whose slot is still running.
+        QTimer.singleShot(0, self._rebuild_checks_menu)
+        self.statusBar().showMessage(f"已另存专项检查「{name}」")
 
     def export_user_checks(self) -> None:
         saved = load_user_checks(self._checks_dir)
@@ -704,7 +768,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("导入完成：" + "，".join(parts))
 
     def _open_check(self, preset, _checked: bool = False) -> None:
-        dialog = CheckDialog(preset, checks_dir=self._checks_dir, parent=self)
+        dialog = CheckDialog(
+            preset,
+            parent=self,
+            last_page=self.search_panel.last_display_page(),
+        )
         dirty = False
 
         def _mark_dirty() -> None:
@@ -1222,6 +1290,7 @@ class MainWindow(QMainWindow):
             self.hits,
             name=name,
             batch_json=batch_json,
+            source_json=source_to_json(self._applied_parts),
         )
         self.current_search_id = sid
         self._refresh_sessions()
@@ -1229,20 +1298,33 @@ class MainWindow(QMainWindow):
 
     def _refresh_sessions(self) -> None:
         self.session_list.clear()
-        if not self.index:
-            return
-        for s in self.cache.list_searches(self.index.fingerprint):
+        for s in self.cache.list_searches():
             label = (s["name"] or s["pattern"] or "")[:30]
-            self.session_list.addItem(f"#{s['id']} {label} ({s['hit_count']})")
-            self.session_list.item(self.session_list.count() - 1).setData(
-                Qt.ItemDataRole.UserRole, s["id"]
-            )
+            source = self._session_source(s)
+            book = source_label(source)
+            self.session_list.addItem(f"#{s['id']} {book} · {label} ({s['hit_count']})")
+            item = self.session_list.item(self.session_list.count() - 1)
+            item.setData(Qt.ItemDataRole.UserRole, s["id"])
+            item.setToolTip(source_tip(source))
+
+    def _session_source(self, record: dict) -> list | None:
+        source = source_from_json(record.get("source_json"))
+        if source is not None:
+            return source
+        return source_from_document_path(
+            record.get("document_path"), str(record.get("fingerprint") or "")
+        )
 
     def _load_session(self) -> None:
         item = self.session_list.currentItem()
         if not item:
             return
         sid = item.data(Qt.ItemDataRole.UserRole)
+        record = self.cache.load_search(sid)
+        if record is None:
+            return
+        if not self._open_session_document(record):
+            return
         hits = self.cache.load_hits(sid)
         if self.index is not None:
             attach_highlight_boxes(hits, self.index)
@@ -1257,6 +1339,61 @@ class MainWindow(QMainWindow):
             self._drop_batch_filter()
             self.search_panel.hide_batch()
         self._refresh_presentation()
+
+    def _open_session_document(self, record: dict) -> bool:
+        fingerprint = str(record.get("fingerprint") or "")
+        if self.index is not None and self.index.fingerprint == fingerprint:
+            return True
+        source = self._session_source(record)
+        if not source:
+            QMessageBox.information(
+                self,
+                "无法打开会话",
+                "这条会话没有保存文件路径。请先打开对应的 PDF，再载入会话。",
+            )
+            return False
+        missing = missing_files(source)
+        if missing:
+            QMessageBox.warning(
+                self,
+                "无法打开会话",
+                "找不到这些 PDF：\n" + "\n".join(missing),
+            )
+            return False
+        paths = [part.path for part in source if isinstance(part, SavedFile)]
+        loaded, errors, cancelled = self._load_file_parts(paths)
+        if cancelled:
+            self.statusBar().showMessage("已取消，未载入会话")
+            return False
+        if errors or len(loaded) != len(paths):
+            QMessageBox.warning(
+                self,
+                "无法打开会话",
+                "\n".join(errors) or "部分 PDF 未能打开",
+            )
+            return False
+        files = iter(loaded)
+        parts: list[FilePart | BlankPart] = []
+        changed = False
+        for part in source:
+            if isinstance(part, SavedBlank):
+                parts.append(BlankPart(part.width, part.height))
+                continue
+            current = next(files)
+            if part.fingerprint and current.fingerprint != part.fingerprint:
+                changed = True
+            parts.append(current)
+        self.file_list.set_parts(parts)
+        self._apply_binder(status_prefix="已打开会话中的 PDF")
+        if self.index is None or composition_key(self._applied_parts) != composition_key(parts):
+            return False
+        if changed or (fingerprint and self.index.fingerprint != fingerprint):
+            QMessageBox.information(
+                self,
+                "文件已改动",
+                "PDF 与保存会话时不一致，命中位置可能对不上。",
+            )
+        return True
 
     def _show_saved_batch(self, batch: BatchSession) -> None:
         results, entry_of = apply_batch_session(batch, self.hits)
