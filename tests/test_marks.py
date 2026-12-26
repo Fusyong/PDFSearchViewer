@@ -76,9 +76,8 @@ def test_groups_ordered_by_earliest_hit_not_by_count():
 def test_stats_panel_lists_mark_groups(qapp: QApplication):
     panel = StatsPanel()
     panel.set_hits([_hit(1, None), _hit(2, ""), _hit(3, "勘误"), _hit(4, "勘误")])
-    index = panel.group_by.findData("mark")
-    assert panel.group_by.itemText(index) == "按信息"
-    panel.group_by.setCurrentIndex(index)
+    panel.select_group("mark")
+    assert panel.tabs.tabToolTip(panel.tabs.currentIndex()) == "按信息比对"
     qapp.processEvents()
     labels = [panel.table.item(row, 1).text() for row in range(panel.table.rowCount())]
     assert labels.count("勘误") == 1
@@ -125,8 +124,9 @@ def test_stats_header_sorts_by_label_and_count(qapp: QApplication):
     assert ids() == ["1", "2", "3"]
     assert labels() == ["乙", "甲", "丙"]
 
-    panel.group_by.setCurrentIndex(panel.group_by.findData("size"))
-    header.sectionClicked.emit(1)
+    panel.select_group("size")
+    size_header = panel.table.horizontalHeader()
+    size_header.sectionClicked.emit(1)
     assert labels() == ["9.00 pt", "10.00 pt", "12.00 pt"]
 
 
