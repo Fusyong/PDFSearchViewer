@@ -13,6 +13,9 @@ class ToolbarScroll(QScrollArea):
         super().__init__(parent)
         host = QWidget()
         host.setLayout(bar)
+        # Default style margins leave a wide empty band around the controls.
+        bar.setContentsMargins(2, 1, 2, 1)
+        bar.setSpacing(2)
         self._host = host
         self.setWidget(host)
         self.setWidgetResizable(True)

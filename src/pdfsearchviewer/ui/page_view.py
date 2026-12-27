@@ -480,6 +480,7 @@ class PageView(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(2)
         bar = QHBoxLayout()
 
         self.page_spin = QSpinBox()
@@ -498,6 +499,9 @@ class PageView(QWidget):
         ):
             self.layout_combo.addItem(label, mode.value)
         self.layout_combo.setCurrentIndex(0)
+        self.layout_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
         self.layout_combo.setToolTip(
             "书籍：左双码、右单码（第 1 页单独在右）；对页：1|2、3|4…；单页：一次一页。"
         )
@@ -514,6 +518,9 @@ class PageView(QWidget):
         ):
             self.zoom_combo.addItem(label, mode.value)
         self.zoom_combo.setCurrentIndex(0)
+        self.zoom_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
         self.zoom_combo.currentIndexChanged.connect(self._on_zoom_combo)
         bar.addWidget(QLabel("视图"))
         bar.addWidget(self.zoom_combo)
