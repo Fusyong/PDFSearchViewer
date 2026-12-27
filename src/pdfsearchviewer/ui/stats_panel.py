@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -31,8 +32,11 @@ _GROUP_TABS: tuple[tuple[str, str, str], ...] = (
     ("mark", "信息", "按信息比对"),
 )
 _FILTER_MARK = "＊"
-
-
+_HEADING_TIP = (
+    "按当前命中分类，用来查看同类项目是否一致。\n"
+    "点击一行，命中小窗显示这一组；再点同一行取消。"
+    "同一页可选多行。各标签页同时生效，取相交命中。"
+)
 def _hover_tip(label: str, count: int) -> str:
     """Full group label and count. Rich text so long labels wrap."""
     safe = html.escape(label).replace("\n", "<br>")
@@ -70,7 +74,7 @@ class _GroupPane:
         self.short = short
         self.title = title
         self.groups = []
-        self.selected_key: str | None = None
+        self.selected_keys: set[str] = set()
         self.selected_ids: set[int] | None = None
         self.sort_section = -1
         self.sort_order = Qt.SortOrder.AscendingOrder
@@ -97,8 +101,45 @@ class _FillTabBar(QTabBar):
         return hint
 
 
+class _GroupTable(QTableWidget):
+    """Click a row to toggle it. A second click in a double-click is ignored."""
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt API
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self.indexAt(event.position().toPoint()).isValid()
+        ):
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt API
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802 — Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self.indexAt(event.position().toPoint())
+            if index.isValid():
+                # The press that started the double-click already toggled the row.
+                self._toggle_row(index.row())
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def _toggle_row(self, row: int) -> None:
+        flags = QItemSelectionModel.SelectionFlag.Rows
+        if self.selectionModel().isRowSelected(row, QModelIndex()):
+            flags |= QItemSelectionModel.SelectionFlag.Deselect
+        else:
+            flags |= QItemSelectionModel.SelectionFlag.Select
+        self.selectionModel().select(self.model().index(row, 0), flags)
+
+
 def _make_table() -> QTableWidget:
-    table = QTableWidget(0, 3)
+    table = _GroupTable(0, 3)
     table.verticalHeader().setVisible(False)
     table.setHorizontalHeaderLabels(["序号", "分组", "数量"])
     table.setWordWrap(False)
@@ -106,8 +147,10 @@ def _make_table() -> QTableWidget:
     table.setTextElideMode(Qt.TextElideMode.ElideRight)
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setDragEnabled(False)
+    table.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
     table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
     header = table.horizontalHeader()
     header.setStretchLastSection(False)
@@ -131,14 +174,22 @@ class StatsPanel(QWidget):
         self._fitting = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
-        self.summary = QLabel("命中: 0")
-        self.summary.setWordWrap(True)
 
         self.heading = QLabel("分组比对")
-        self.heading.setToolTip(
-            "按当前命中分类，用来查看同类项目是否一致。"
-            "点击一行，命中小窗只显示这一组，便于并排看。"
+        self.heading.setToolTip(_HEADING_TIP)
+        self.hit_count = QLabel("命中 0")
+        self.hit_count.setToolTip("当前列出的命中数")
+        self.hit_count.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.addWidget(self.heading)
+        head_row.addStretch(1)
+        head_row.addWidget(self.hit_count)
+        self.summary = QLabel("分组 0    数量 0")
+        self.summary.setWordWrap(False)
+        self.summary.setToolTip("当前标签页的分组数，以及数量合计。")
 
         self.tabs = QTabWidget()
         self.tabs.setSizePolicy(
@@ -163,13 +214,6 @@ class StatsPanel(QWidget):
             self._panes.append(pane)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self.clear_filter_btn_hint = QLabel(
-            "点击一行，命中小窗只显示这一组，便于比对。"
-            "再点空白取消本页。各标签页同时生效，取相交命中。"
-        )
-        self.clear_filter_btn_hint.setStyleSheet("color: #666; font-size: 11px;")
-        self.clear_filter_btn_hint.setWordWrap(True)
-
         clear_row = QHBoxLayout()
         clear_row.setContentsMargins(0, 0, 0, 0)
         self.clear_filter_btn = QPushButton("显示全部")
@@ -181,9 +225,8 @@ class StatsPanel(QWidget):
         clear_row.addWidget(self.clear_filter_btn)
         clear_row.addStretch(1)
 
-        layout.addWidget(self.heading)
+        layout.addLayout(head_row)
         layout.addWidget(self.tabs, stretch=1)
-        layout.addWidget(self.clear_filter_btn_hint)
         layout.addLayout(clear_row)
         layout.addWidget(self.summary)
 
@@ -210,13 +253,7 @@ class StatsPanel(QWidget):
     def set_hits(self, hits: list[Hit]) -> None:
         self._hits = hits
         sc = summary_counts(hits)
-        self.summary.setText(
-            f"命中 {sc['total']}｜原文形态 {sc['unique_text']}｜"
-            f"规范化 {sc['unique_normalized']}\n"
-            f"字体 {sc['unique_font']}｜字号 {sc['unique_size']}｜"
-            f"字色 {sc['unique_color']}\n"
-            f"标记 {sc['marked']} 未标记 {sc['unmarked']}"
-        )
+        self.hit_count.setText(f"命中 {sc['total']}")
         self._syncing = True
         try:
             for pane in self._panes:
@@ -225,6 +262,7 @@ class StatsPanel(QWidget):
             self._refresh_tab_marks()
         finally:
             self._syncing = False
+        self._refresh_tab_summary()
         self._apply_column_widths()
         self._emit_filter()
 
@@ -232,7 +270,7 @@ class StatsPanel(QWidget):
         self._syncing = True
         try:
             for pane in self._panes:
-                pane.selected_key = None
+                pane.selected_keys = set()
                 pane.selected_ids = None
                 pane.table.clearSelection()
             self._refresh_tab_marks()
@@ -296,31 +334,40 @@ class StatsPanel(QWidget):
             header.blockSignals(False)
 
     def _restore_selection(self, pane: _GroupPane) -> None:
-        key = pane.selected_key
-        if key is None:
+        keys = pane.selected_keys
+        if not keys:
             pane.selected_ids = None
             return
         table = pane.table
+        found: set[str] = set()
+        ids: set[int] = set()
+        table.clearSelection()
         for row in range(table.rowCount()):
             item = table.item(row, 1)
-            if item is not None and item.data(_KEY_ROLE) == key:
-                ids = item.data(_HIT_ROLE) or []
-                pane.selected_ids = set(ids)
-                table.selectRow(row)
-                return
-        pane.selected_key = None
-        pane.selected_ids = None
+            if item is None:
+                continue
+            key = item.data(_KEY_ROLE)
+            if key not in keys:
+                continue
+            found.add(str(key))
+            ids.update(item.data(_HIT_ROLE) or [])
+            table.selectRow(row)
+        pane.selected_keys = found
+        pane.selected_ids = ids if found else None
 
     def _refresh_tab_marks(self) -> None:
         for i, pane in enumerate(self._panes):
-            marked = pane.selected_key is not None
+            count = len(pane.selected_keys)
+            marked = count > 0
             title = f"{pane.short}{_FILTER_MARK}" if marked else pane.short
             self.tabs.setTabText(i, title)
-            if marked:
+            if count == 1:
                 self.tabs.setTabToolTip(i, f"{pane.title}：正在只看这一组")
+            elif count > 1:
+                self.tabs.setTabToolTip(i, f"{pane.title}：正在只看选中的 {count} 组")
             else:
                 self.tabs.setTabToolTip(i, pane.title)
-        active = any(pane.selected_key is not None for pane in self._panes)
+        active = any(pane.selected_keys for pane in self._panes)
         self.clear_filter_btn.setVisible(active)
 
     def _sort_by_section(self, section: int) -> None:
@@ -376,7 +423,13 @@ class StatsPanel(QWidget):
         finally:
             self._fitting = False
 
+    def _refresh_tab_summary(self) -> None:
+        pane = self._current_pane()
+        total = sum(group.count for group in pane.groups)
+        self.summary.setText(f"分组 {len(pane.groups)}    数量 {total}")
+
     def _on_tab_changed(self, _index: int) -> None:
+        self._refresh_tab_summary()
         self._apply_column_widths()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 — Qt API
@@ -392,20 +445,18 @@ class StatsPanel(QWidget):
         pane = self._pane_for_table(table)
         if pane is None:
             return
-        rows = table.selectionModel().selectedRows()
-        if not rows:
-            pane.selected_key = None
-            pane.selected_ids = None
-        else:
-            item = table.item(rows[0].row(), 1)
-            ids = item.data(_HIT_ROLE) if item is not None else None
+        keys: set[str] = set()
+        ids: set[int] = set()
+        for index in table.selectionModel().selectedRows():
+            item = table.item(index.row(), 1)
+            hit_ids = item.data(_HIT_ROLE) if item is not None else None
             key = item.data(_KEY_ROLE) if item is not None else None
-            if not ids or key is None:
-                pane.selected_key = None
-                pane.selected_ids = None
-            else:
-                pane.selected_key = str(key)
-                pane.selected_ids = set(ids)
+            if not hit_ids or key is None:
+                continue
+            keys.add(str(key))
+            ids.update(hit_ids)
+        pane.selected_keys = keys
+        pane.selected_ids = ids if keys else None
         self._refresh_tab_marks()
         self._emit_filter()
 

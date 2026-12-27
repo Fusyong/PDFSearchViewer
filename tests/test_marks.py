@@ -15,7 +15,7 @@ from pdfsearchviewer.cache import IndexCache
 from pdfsearchviewer.models import Hit
 from pdfsearchviewer.page_numbers import to_display_page
 from pdfsearchviewer.stats import EMPTY_MARK_LABEL, UNMARKED_LABEL, group_hits, summary_counts
-from pdfsearchviewer.ui.hit_tile import HitTile, MarkNoteDialog
+from pdfsearchviewer.ui.hit_tile import CAPTION_TEXT_COLOR, HitTile, MarkNoteDialog
 from pdfsearchviewer.ui.stats_panel import StatsPanel
 
 
@@ -83,7 +83,8 @@ def test_stats_panel_lists_mark_groups(qapp: QApplication):
     assert labels.count("勘误") == 1
     assert EMPTY_MARK_LABEL in labels
     assert UNMARKED_LABEL in labels
-    assert "标记 3 未标记 1" in panel.summary.text()
+    assert panel.hit_count.text() == "命中 4"
+    assert panel.summary.text() == "分组 3    数量 4"
 
 
 def test_stats_header_sorts_by_label_and_count(qapp: QApplication):
@@ -173,6 +174,40 @@ def test_tile_overlays_page_and_mark_on_the_screenshot(qapp: QApplication):
     mark_pos = tile.mark_cb.mapTo(tile, tile.mark_cb.rect().center())
     assert caption.contains(meta_pos)
     assert caption.contains(mark_pos)
+    tile.close()
+
+
+def _caption_ink(tile: HitTile, widget) -> set[tuple[int, int, int]]:
+    image = tile.grab().toImage()
+    origin = widget.mapTo(tile, widget.rect().topLeft())
+    found: set[tuple[int, int, int]] = set()
+    for y in range(origin.y(), origin.y() + widget.height()):
+        for x in range(origin.x(), origin.x() + widget.width()):
+            color = image.pixelColor(x, y)
+            if min(color.red(), color.green(), color.blue()) < 250:
+                found.add((color.red(), color.green(), color.blue()))
+    return found
+
+
+def test_tile_page_and_mark_are_about_60_percent_gray(qapp: QApplication):
+    tile = HitTile(_hit(7, None, page=4), page_offset=2)
+    pix = QPixmap(220, 60)
+    pix.fill(QColor(255, 255, 255))
+    tile.set_pixmap(pix)
+    tile.show()
+    qapp.processEvents()
+    gray = (
+        CAPTION_TEXT_COLOR.red(),
+        CAPTION_TEXT_COLOR.green(),
+        CAPTION_TEXT_COLOR.blue(),
+    )
+    assert gray == (102, 102, 102)
+    meta_ink = _caption_ink(tile, tile.meta)
+    mark_ink = _caption_ink(tile, tile.mark_cb)
+    assert gray in meta_ink
+    assert gray in mark_ink
+    assert (0, 0, 0) not in meta_ink
+    assert (0, 0, 0) not in mark_ink
     tile.close()
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal, QSize
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -19,6 +19,10 @@ from PySide6.QtWidgets import (
 from ..models import Hit
 from ..page_numbers import to_display_page
 from ..stats import EMPTY_MARK_LABEL
+
+# About 60% gray: 60% black, 40% white.
+CAPTION_TEXT_COLOR = QColor.fromRgbF(0.4, 0.4, 0.4)
+_CAPTION_TEXT_CSS = f"color: {CAPTION_TEXT_COLOR.name()};"
 
 
 class MarkNoteDialog(QDialog):
@@ -116,9 +120,11 @@ class HitTile(QFrame):
         )
         self.meta = QLabel()
         self.meta.setWordWrap(False)
-        self.meta.setStyleSheet("font-size: 11px; background: transparent;")
+        self.meta.setStyleSheet(
+            f"font-size: 11px; background: transparent; {_CAPTION_TEXT_CSS}"
+        )
         self.mark_cb = QCheckBox("标记")
-        self.mark_cb.setStyleSheet("background: transparent;")
+        self.mark_cb.setStyleSheet(f"background: transparent; {_CAPTION_TEXT_CSS}")
         self.mark_cb.clicked.connect(self._on_mark_clicked)
 
         self.caption = QWidget(self)
