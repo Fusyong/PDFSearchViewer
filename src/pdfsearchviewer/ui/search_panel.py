@@ -270,19 +270,12 @@ class SearchPanel(QWidget):
 
         page_box = QGroupBox("页码")
         page_box.setToolTip(
-            "偏置换算图书页码。「限定页码」属于匹配范围，只在指定页上搜索。"
+            "「限定页码」属于匹配范围，只在指定图书页上搜索。页码偏置在文件列表下方。"
         )
         page_form = QFormLayout(page_box)
         page_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         page_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.page_offset = QSpinBox()
-        self.page_offset.setRange(-99999, 99999)
-        self.page_offset.setValue(0)
-        fit_field(self.page_offset, "-0000")
-        self.page_offset.setToolTip(
-            "图书页码 = PDF页（1-based）+ 偏置。可为负数。"
-            "用户看到与输入的均为偏置后的页码。"
-        )
+        self._page_offset = 0
         page_row = QHBoxLayout()
         self.page_from = QSpinBox()
         self.page_from.setRange(-99999, 99999)
@@ -312,7 +305,6 @@ class SearchPanel(QWidget):
         page_row.addWidget(self.page_to)
         page_row.addWidget(self.page_to_end)
         page_row.addStretch(1)
-        page_form.addRow("偏置", self.page_offset)
         page_form.addRow(page_row)
 
         self.search_btn = QPushButton("搜索")
@@ -382,7 +374,6 @@ class SearchPanel(QWidget):
         layout.addWidget(self.batch_box)
         self.set_bounds_open(False)
 
-        self.page_offset.valueChanged.connect(self._on_offset_sync_page_to)
         self.page_to_end.toggled.connect(self._on_page_to_end_toggled)
         self._connect_filter_signals()
         self._bind_enter_actions()
@@ -396,7 +387,6 @@ class SearchPanel(QWidget):
             self.size_min,
             self.size_max,
             *self._region_spins,
-            self.page_offset,
             self.page_from,
             self.page_to,
         ):
@@ -469,7 +459,12 @@ class SearchPanel(QWidget):
         self.filters_changed.emit()
 
     def page_offset_value(self) -> int:
-        return int(self.page_offset.value())
+        return int(self._page_offset)
+
+    def set_page_offset(self, offset: int) -> None:
+        """Use the book offset from the file list. Does not emit search signals."""
+        self._page_offset = int(offset)
+        self._on_offset_sync_page_to()
 
     def bounds_open(self) -> bool:
         return self.bounds_toggle.isChecked()

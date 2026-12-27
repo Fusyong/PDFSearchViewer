@@ -88,6 +88,24 @@ def page_spans(parts: Sequence[Part]) -> list[tuple[int, int]]:
     return spans
 
 
+def source_pdf_page(parts: Sequence[Part], binder_page_0based: int) -> int | None:
+    """1-based page inside the source PDF.
+
+    Blank pages and indexes outside the assembled document return ``None``.
+    """
+    if binder_page_0based < 0:
+        return None
+    remaining = binder_page_0based
+    for part in parts:
+        count = part_page_count(part)
+        if remaining < count:
+            if isinstance(part, BlankPart):
+                return None
+            return remaining + 1
+        remaining -= count
+    return None
+
+
 def blank_size_beside(parts: Sequence[Part], index: int) -> tuple[float, float]:
     """Page size for a blank inserted at ``index`` (0 = before the first item).
 

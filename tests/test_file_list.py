@@ -17,6 +17,7 @@ from pdfsearchviewer.binder import BlankPart, FilePart
 from pdfsearchviewer.models import SearchQuery
 from pdfsearchviewer.search_engine import search
 from pdfsearchviewer.ui.file_list import FileListPanel
+from pdfsearchviewer.ui.hit_table import COL_BOOK_PAGE, COL_PDF_PAGE
 from pdfsearchviewer.ui.main_window import MainWindow
 from pdfsearchviewer.ui.page_view import PageView
 
@@ -129,6 +130,47 @@ def test_delete_and_ctrl_arrow_keys(qapp):
     _press(panel, Qt.Key.Key_Delete)
     assert len(panel.parts()) == 1
     _done(panel, qapp)
+
+
+def test_page_offset_shifts_the_list_and_keeps_source_pdf_pages(qapp, tmp_path: Path):
+    panel = FileListPanel()
+    panel.set_parts([_part("alpha", 2, (300, 400)), _part("beta", 1, (200, 250))])
+    assert panel.page_offset_value() == 0
+    panel.page_offset.setValue(-1)
+    assert "第 0–1 页" in panel.list.item(0).text()
+    assert "第 2 页" in panel.list.item(1).text()
+    _done(panel, qapp)
+
+    alpha = _pdf(tmp_path / "alpha.pdf", "ALPHA")
+    beta = _pdf(tmp_path / "beta.pdf", "BETA")
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+        prefs_path=tmp_path / "settings.json",
+    )
+    try:
+        window._ingest_paths([str(alpha), str(beta)], replace=True)
+        window.file_list.page_offset.setValue(-1)
+        qapp.processEvents()
+        assert "第 0 页" in window.file_list.list.item(0).text()
+        assert "第 1 页" in window.file_list.list.item(1).text()
+        window.search_panel.pattern.setEditText("BETA")
+        window.search_panel.is_regex.setChecked(False)
+        window.run_search(window.search_panel.build_search_query())
+        qapp.processEvents()
+        assert window.hits and window.hits[0].page == 1
+        window.center_tabs.setCurrentWidget(window.hit_table)
+        qapp.processEvents()
+        row = window.hit_table._rows[0]
+        assert row.cell_text(COL_BOOK_PAGE) == "1"
+        assert row.cell_text(COL_PDF_PAGE) == "1"
+        window.page_view.goto_page(0)
+        assert window.page_view.page_spin.value() == 0
+        window.page_view.goto_page(1)
+        assert window.page_view.page_spin.value() == 1
+    finally:
+        window.close()
+        window.cache.close()
 
 
 def test_window_follows_the_file_list(qapp, tmp_path: Path):

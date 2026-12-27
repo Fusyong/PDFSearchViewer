@@ -234,7 +234,7 @@ def test_apply_check_writes_search_and_keeps_offset(qapp, tmp_path: Path):
     assert panel.bounds_label.text() == "匹配范围"
     assert not panel.bounds_open()
     assert all(box.isHidden() for box in panel._bounds_boxes)
-    panel.page_offset.setValue(4)
+    panel.set_page_offset(4)
     panel.set_page_count(20)
     end_before = panel.page_to.value()
 
@@ -435,7 +435,7 @@ def test_save_current_search_as_check(qapp, tmp_path: Path, monkeypatch):
     )
     try:
         panel = window.search_panel
-        panel.page_offset.setValue(5)
+        window.file_list.page_offset.setValue(5)
         panel.set_page_count(20)
         panel.pattern.setEditText(r"第\d+章")
         panel.whole_word.setChecked(True)
@@ -474,7 +474,7 @@ def test_save_current_search_as_check(qapp, tmp_path: Path, monkeypatch):
         assert "章节检查" in check_names
 
         restored = SearchPanel(recent_path=tmp_path / "recent.json")
-        restored.page_offset.setValue(5)
+        restored.set_page_offset(5)
         restored.apply_check(got)
         assert restored.pattern.currentText() == r"第\d+章"
         assert restored.whole_word.isChecked()

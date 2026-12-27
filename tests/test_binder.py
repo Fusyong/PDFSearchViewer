@@ -20,6 +20,7 @@ from pdfsearchviewer.binder import (
     file_part_from_index,
     logical_pages,
     page_spans,
+    source_pdf_page,
 )
 from pdfsearchviewer.indexer import file_fingerprint, index_pdf
 from pdfsearchviewer.models import CameraSettings, NormalizeOptions, SearchQuery
@@ -121,6 +122,11 @@ def test_order_changes_fingerprint_and_page_map(two_pdfs):
     assert forward.chars[0].page == 0
     assert backward.chars[0].text != forward.chars[0].text
     assert page_spans([part_a, BlankPart(1, 1), part_b]) == [(1, 1), (2, 2), (3, 3)]
+    parts = [part_a, BlankPart(1, 1), part_b]
+    assert source_pdf_page(parts, 0) == 1
+    assert source_pdf_page(parts, 1) is None
+    assert source_pdf_page(parts, 2) == 1
+    assert source_pdf_page(parts, 3) is None
 
 
 def test_blank_size_follows_the_neighbor():

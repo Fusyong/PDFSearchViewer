@@ -38,6 +38,16 @@ def _page_span_label(start: int, end: int) -> str:
     return str(start)
 
 
+def _optional_page_span(start: int | None, end: int | None) -> str:
+    if start is None and end is None:
+        return ""
+    if start is None:
+        return "" if end is None else str(end)
+    if end is None:
+        return str(start)
+    return _page_span_label(start, end)
+
+
 def format_hit_detail(
     hit: Hit,
     display_page: int,
@@ -45,6 +55,8 @@ def format_hit_detail(
     display_page_end: int | None = None,
     entry_line: int | None = None,
     entry_pattern: str | None = None,
+    pdf_page: int | None = None,
+    pdf_page_end: int | None = None,
 ) -> HitDetailParts:
     """Build a short visible line and the complete hover text.
 
@@ -55,7 +67,12 @@ def format_hit_detail(
     still shows the starting page.
     """
     page_end = display_page if display_page_end is None else display_page_end
-    pdf_end = hit.last_page + 1
+    if pdf_page is None and pdf_page_end is None:
+        pdf_page = hit.page + 1
+        pdf_page_end = hit.last_page + 1
+    elif pdf_page_end is None:
+        pdf_page_end = pdf_page
+    pdf_label = _optional_page_span(pdf_page, pdf_page_end)
     labels: list[str] = []
     if entry_line is not None:
         labels.append(f"条目 {entry_line}")
@@ -63,9 +80,10 @@ def format_hit_detail(
         [
             f"#{hit.hit_id}",
             f"图书页 {_page_span_label(display_page, page_end)}",
-            f"PDF {_page_span_label(hit.page + 1, pdf_end)}",
         ]
     )
+    if pdf_label:
+        labels.append(f"PDF {pdf_label}")
     if hit.spans_pages:
         labels.append("跨页")
     head = " · ".join(labels) + " · "
@@ -79,10 +97,9 @@ def format_hit_detail(
     lines: list[str] = []
     if entry_line is not None:
         lines.append(f"条目 第 {entry_line} 行: {entry_pattern or ''}")
-    page_line = (
-        f"图书页 {_page_span_label(display_page, page_end)}"
-        f"（PDF 第 {_page_span_label(hit.page + 1, pdf_end)} 页）"
-    )
+    page_line = f"图书页 {_page_span_label(display_page, page_end)}"
+    if pdf_label:
+        page_line += f"（PDF 第 {pdf_label} 页）"
     lines.extend(
         [
             f"命中 #{hit.hit_id}",
@@ -191,6 +208,8 @@ class HitDetailBar(QWidget):
         super().__init__(parent)
         self._hit: Hit | None = None
         self._page_offset = 0
+        self._pdf_page: int | None = None
+        self._pdf_page_end: int | None = None
         self._entry_line: int | None = None
         self._entry_pattern: str | None = None
         self._parts: HitDetailParts | None = None
@@ -208,6 +227,8 @@ class HitDetailBar(QWidget):
 
     def clear(self) -> None:
         self._hit = None
+        self._pdf_page = None
+        self._pdf_page_end = None
         self._entry_line = None
         self._entry_pattern = None
         self._parts = None
@@ -222,9 +243,13 @@ class HitDetailBar(QWidget):
         page_offset: int,
         entry_line: int | None = None,
         entry_pattern: str | None = None,
+        pdf_page: int | None = None,
+        pdf_page_end: int | None = None,
     ) -> None:
         self._hit = hit
         self._page_offset = page_offset
+        self._pdf_page = pdf_page
+        self._pdf_page_end = pdf_page_end
         self._entry_line = entry_line
         self._entry_pattern = entry_pattern
         self._value.setStyleSheet("")
@@ -252,6 +277,8 @@ class HitDetailBar(QWidget):
             display_page_end=display_page_end,
             entry_line=self._entry_line,
             entry_pattern=self._entry_pattern,
+            pdf_page=self._pdf_page,
+            pdf_page_end=self._pdf_page_end,
         )
         self._set_tip(tooltip_html(self._parts.full))
         self._apply_line()

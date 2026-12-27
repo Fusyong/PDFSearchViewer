@@ -181,6 +181,17 @@ class HitGrid(QScrollArea):
         hits.sort(key=lambda h: h.hit_id)
         return hits
 
+    @property
+    def selected_hit_id(self) -> int | None:
+        return self._selected
+
+    def select_hit(self, hit_id: int, *, focus: bool = True) -> None:
+        """Select one visible hit and scroll it into view."""
+        visible = {hit.hit_id for hit in self.visible_hits()}
+        if hit_id not in visible:
+            return
+        self._select(hit_id, take_focus=focus)
+
     def get_hit(self, hit_id: int) -> Hit | None:
         for h in self._hits:
             if h.hit_id == hit_id:
@@ -311,13 +322,14 @@ class HitGrid(QScrollArea):
         else:
             self._select(hit_id)
 
-    def _select(self, hit_id: int) -> None:
+    def _select(self, hit_id: int, *, take_focus: bool = True) -> None:
         self._selected = hit_id
         self._selected_ids = {hit_id}
         self._paint_selection()
         self._reveal(hit_id)
         # Keep later arrow keys on this grid, including after a click on a tile.
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if take_focus:
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.hit_selected.emit(hit_id)
 
     def _toggle_selected(self, hit_id: int) -> None:

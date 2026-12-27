@@ -14,24 +14,29 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from ..binder import BlankPart, Part, blank_size_beside, page_spans
+from ..page_numbers import to_display_page
+from .fields import fit_field
 
 
-def _span_text(span: tuple[int, int]) -> str:
+def _span_text(span: tuple[int, int], offset: int = 0) -> str:
     start, end = span
     if start > end:
         return "无页面"
+    start = to_display_page(start - 1, offset)
+    end = to_display_page(end - 1, offset)
     if start == end:
         return f"第 {start} 页"
     return f"第 {start}–{end} 页"
 
 
-def _item_text(part: Part, span: tuple[int, int]) -> str:
-    pages = _span_text(span)
+def _item_text(part: Part, span: tuple[int, int], offset: int = 0) -> str:
+    pages = _span_text(span, offset)
     if isinstance(part, BlankPart):
         return f"{pages}    空白页"
     return f"{pages}    {Path(part.path).name}"
@@ -48,10 +53,12 @@ class FileListPanel(QWidget):
 
     add_requested = Signal()
     composition_changed = Signal()
+    page_offset_changed = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._parts: list[Part] = []
+        self._page_offset = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -112,7 +119,45 @@ class FileListPanel(QWidget):
         self.list.installEventFilter(self)
         self.list.viewport().installEventFilter(self)
         root.addWidget(self.list, stretch=1)
+
+        offset_row = QHBoxLayout()
+        offset_row.setSpacing(4)
+        offset_label = QLabel("页码偏置")
+        self.page_offset = QSpinBox()
+        self.page_offset.setRange(-99999, 99999)
+        self.page_offset.setValue(0)
+        fit_field(self.page_offset, "-0000")
+        offset_tip = (
+            "图书页码 = 文件队列页（1-based）+ 偏置。可为负数。"
+            "例如偏置 -1 时，队列第 2 页显示为 1，第 1 页显示为 0。"
+            "界面上的页码均为偏置后的页码。"
+        )
+        offset_label.setToolTip(offset_tip)
+        self.page_offset.setToolTip(offset_tip)
+        self.page_offset.valueChanged.connect(self._on_page_offset_changed)
+        offset_row.addWidget(offset_label)
+        offset_row.addWidget(self.page_offset)
+        offset_row.addStretch(1)
+        root.addLayout(offset_row)
         self._sync_buttons()
+
+    def page_offset_value(self) -> int:
+        return int(self.page_offset.value())
+
+    def set_page_offset(self, offset: int) -> None:
+        """Set the offset without emitting ``page_offset_changed``."""
+        value = int(offset)
+        self._page_offset = value
+        if self.page_offset.value() != value:
+            self.page_offset.blockSignals(True)
+            self.page_offset.setValue(value)
+            self.page_offset.blockSignals(False)
+        self._rebuild(select=self.list.currentRow())
+
+    def _on_page_offset_changed(self, value: int) -> None:
+        self._page_offset = int(value)
+        self._rebuild(select=self.list.currentRow())
+        self.page_offset_changed.emit(self._page_offset)
 
     def parts(self) -> list[Part]:
         return list(self._parts)
@@ -215,7 +260,7 @@ class FileListPanel(QWidget):
         self.list.clear()
         spans = page_spans(self._parts)
         for part, span in zip(self._parts, spans):
-            item = QListWidgetItem(_item_text(part, span))
+            item = QListWidgetItem(_item_text(part, span, self._page_offset))
             item.setToolTip(_item_tip(part))
             self.list.addItem(item)
         if 0 <= select < self.list.count():

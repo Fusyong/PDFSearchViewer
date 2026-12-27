@@ -39,6 +39,7 @@ from ..binder import (
     composition_key,
     file_part_from_index,
     logical_pages,
+    source_pdf_page,
 )
 from ..batch import (
     BatchLineResult,
@@ -97,6 +98,7 @@ from .file_list import FileListPanel
 from .help_guide import OperationHelpDialog
 from .hit_detail_bar import HitDetailBar
 from .hit_grid import HitGrid
+from .hit_table import HitTable, build_hit_table_row
 from .page_view import PageView
 from .search_panel import SearchPanel
 from .settings_dialog import SettingsDialog
@@ -192,6 +194,7 @@ class MainWindow(QMainWindow):
         self._batch_path: Path | None = None
         self._hit_entry: dict[int, int] = {}
         self._in_batch_run = False
+        self._syncing_hit_views = False
 
         self._build_ui()
         self._build_menu()
@@ -231,7 +234,7 @@ class MainWindow(QMainWindow):
         self.search_panel = SearchPanel()
         self.search_panel.search_requested.connect(self.run_search)
         self.search_panel.filters_changed.connect(self._on_filters_changed)
-        self.search_panel.page_offset.valueChanged.connect(self._on_page_offset_changed)
+        self.file_list.page_offset_changed.connect(self._on_page_offset_changed)
         self.search_panel.batch_open_requested.connect(self.open_batch)
         self.search_panel.batch_rerun_requested.connect(self._rerun_batch)
         self.search_panel.batch_filter_changed.connect(self._refresh_presentation)
@@ -373,6 +376,10 @@ class MainWindow(QMainWindow):
         self.hit_grid.mark_changed.connect(self._on_mark)
         self.hit_grid.viewport_needs_render.connect(self._queue_render)
 
+        self.hit_table = HitTable()
+        self.hit_table.hit_selected.connect(self._on_table_hit_selected)
+        self.hit_table.hit_activated.connect(self._on_table_hit_activated)
+
         self.page_view = PageView()
         self.page_view.style_picked.connect(self._on_style_picked)
         self.page_view.text_picked.connect(self._on_text_picked)
@@ -386,12 +393,15 @@ class MainWindow(QMainWindow):
         self.hits_tab = QWidget()
         hits_l = QVBoxLayout(self.hits_tab)
         hits_l.setContentsMargins(0, 0, 0, 0)
-        hits_l.setSpacing(4)
+        hits_l.setSpacing(2)
         hits_l.addWidget(ToolbarScroll(cam_row))
         hits_l.addWidget(self.hit_grid, stretch=1)
-        self.center_tabs.addTab(self.hits_tab, "命中聚合")
         self.center_tabs.addTab(self.page_view, "页面浏览")
+        self.center_tabs.addTab(self.hits_tab, "命中聚合-小窗")
+        self.center_tabs.addTab(self.hit_table, "命中聚合-表格")
         self.center_tabs.setCurrentWidget(self.page_view)
+        self._center_tab_before = self.page_view
+        self.center_tabs.currentChanged.connect(self._on_center_tab_changed)
 
         self.detail_bar = HitDetailBar()
 
@@ -969,10 +979,12 @@ class MainWindow(QMainWindow):
         self._shown_by_id = {}
         self.search_panel.hide_batch()
         self._drop_batch_filter()
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
+        self.search_panel.set_page_offset(offset)
         self.hit_grid.set_page_offset(offset)
         self.hit_grid.set_hits([])
         self.stats_panel.set_hits([])
+        self.hit_table.set_rows([], show_entry=False)
         self.detail_bar.clear()
         if self.render_session is not None:
             self.render_session.close()
@@ -1068,7 +1080,7 @@ class MainWindow(QMainWindow):
             attach_highlight_boxes(hits, self.index)
         self.hits = hits
         self._hit_by_id = {h.hit_id: h for h in self.hits}
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
         self.hit_grid.set_page_offset(offset)
         self.hit_grid.set_camera(self.camera)
         self.page_view.set_page_offset(offset)
@@ -1099,6 +1111,7 @@ class MainWindow(QMainWindow):
         self.hit_grid.set_hits(shown)
         self.stats_panel.set_hits(shown)
         self.page_view.set_hits(shown)
+        self._refresh_hit_table()
         if self._batch_results:
             self._sync_batch_labels()
         if status is not None:
@@ -1429,11 +1442,26 @@ class MainWindow(QMainWindow):
             checked=[entry.checked for entry in batch.entries],
         )
 
+    def _page_offset(self) -> int:
+        return self.file_list.page_offset_value()
+
+    def _source_pdf_span(self, hit: Hit) -> tuple[int | None, int | None]:
+        """Original 1-based pages in the source PDF. Blank pages are None."""
+        parts = self._applied_parts
+        if not parts:
+            return hit.page + 1, hit.last_page + 1
+        return (
+            source_pdf_page(parts, hit.page),
+            source_pdf_page(parts, hit.last_page),
+        )
+
     def _on_page_offset_changed(self, *_args) -> None:
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
+        self.search_panel.set_page_offset(offset)
         self.hit_grid.set_page_offset(offset)
         self.page_view.set_page_offset(offset)
         self.detail_bar.set_page_offset(offset)
+        self._refresh_hit_table()
         if self._offset_affects_bounds():
             self._research_for_bounds()
 
@@ -1501,7 +1529,7 @@ class MainWindow(QMainWindow):
         hit = self._ui_hit(hit_id)
         if not hit:
             return
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
         entry_line = None
         entry_pattern = None
         entry_index = self._hit_entry.get(hit.hit_id)
@@ -1509,13 +1537,83 @@ class MainWindow(QMainWindow):
             entry = self._batch_results[entry_index]
             entry_line = entry.line_no
             entry_pattern = entry.pattern
+        pdf_page, pdf_page_end = self._source_pdf_span(hit)
         self.detail_bar.show_hit(
             hit,
             page_offset=offset,
             entry_line=entry_line,
             entry_pattern=entry_pattern,
+            pdf_page=pdf_page,
+            pdf_page_end=pdf_page_end,
         )
         self.page_view.goto_hit(hit)
+        if not self._syncing_hit_views:
+            self._syncing_hit_views = True
+            try:
+                self.hit_table.select_hit(hit_id, emit=False)
+            finally:
+                self._syncing_hit_views = False
+
+    def _on_table_hit_selected(self, hit_id: int) -> None:
+        if self._syncing_hit_views:
+            return
+        self._syncing_hit_views = True
+        try:
+            self.hit_grid.select_hit(hit_id, focus=False)
+        finally:
+            self._syncing_hit_views = False
+        # Grid selection emits hit_selected, which fills the detail bar.
+        # If the grid could not select, still show the row.
+        if self.hit_grid.selected_hit_id != hit_id:
+            self._on_hit_selected(hit_id)
+
+    def _on_table_hit_activated(self, hit_id: int) -> None:
+        self.center_tabs.setCurrentWidget(self.hits_tab)
+        self.hit_grid.select_hit(hit_id)
+        self.hit_grid.setFocus()
+
+    def _on_center_tab_changed(self, _index: int) -> None:
+        current = self.center_tabs.currentWidget()
+        previous = self._center_tab_before
+        self._center_tab_before = current
+        if current is self.hit_table:
+            hit_id = self.hit_grid.selected_hit_id
+            if hit_id is not None:
+                self.hit_table.select_hit(hit_id, emit=False)
+            return
+        if current is self.hits_tab and previous is self.hit_table:
+            hit_id = self.hit_table.current_hit_id()
+            if hit_id is not None:
+                self.hit_grid.select_hit(hit_id)
+
+    def _refresh_hit_table(self) -> None:
+        offset = self._page_offset()
+        chars = None if self.index is None else self.index.chars
+        rows = []
+        for hit in self.hit_grid.visible_hits():
+            entry_line = None
+            entry_pattern = None
+            entry_index = self._hit_entry.get(hit.hit_id)
+            if entry_index is not None and 0 <= entry_index < len(self._batch_results):
+                entry = self._batch_results[entry_index]
+                entry_line = entry.line_no
+                entry_pattern = entry.pattern
+            pdf_page, pdf_page_end = self._source_pdf_span(hit)
+            rows.append(
+                build_hit_table_row(
+                    hit,
+                    page_offset=offset,
+                    entry_line=entry_line,
+                    entry_pattern=entry_pattern,
+                    chars=chars,
+                    pdf_page=pdf_page,
+                    pdf_page_end=pdf_page_end,
+                )
+            )
+        self.hit_table.set_rows(rows, show_entry=bool(self._batch_results))
+        hit_id = self.hit_grid.selected_hit_id
+        if hit_id is not None:
+            self.hit_table.select_hit(hit_id, emit=False)
 
     def _on_hit_activated(self, hit_id: int) -> None:
         hit = self._ui_hit(hit_id)
@@ -1606,9 +1704,11 @@ class MainWindow(QMainWindow):
             self.cache.update_hit_mark(self.current_search_id, hit_id, mark)
         self.stats_panel.set_hits(self._presentation_hits())
         self.detail_bar.refresh()
+        self._refresh_hit_table()
 
     def _on_stat_filter(self, ids) -> None:
         self.hit_grid.set_filter(ids)
+        self._refresh_hit_table()
 
     def export_csv(self) -> None:
         if not self.hits:
@@ -1617,7 +1717,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "导出 CSV", "hits.csv", "CSV (*.csv)")
         if not path:
             return
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow(
@@ -1642,11 +1742,12 @@ class MainWindow(QMainWindow):
                 ]
             )
             for h in self.hits:
+                pdf_page, _pdf_page_end = self._source_pdf_span(h)
                 w.writerow(
                     [
                         h.hit_id,
                         to_display_page(h.page, offset),
-                        h.page + 1,
+                        "" if pdf_page is None else pdf_page,
                         offset,
                         h.text,
                         h.normalized_text,
@@ -1671,14 +1772,14 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "导出 JSON", "hits.json", "JSON (*.json)")
         if not path:
             return
-        offset = self.search_panel.page_offset_value()
+        offset = self._page_offset()
         data = {
             "page_offset": offset,
             "hits": [
                 {
                     "hit_id": h.hit_id,
                     "page": to_display_page(h.page, offset),
-                    "pdf_page": h.page + 1,
+                    "pdf_page": self._source_pdf_span(h)[0],
                     "text": h.text,
                     "normalized_text": h.normalized_text,
                     "font": h.font_label(),

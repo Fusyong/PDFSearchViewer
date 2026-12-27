@@ -26,6 +26,8 @@ def test_operation_help_covers_hidden_actions():
     assert "全部取消选中" in text
     assert "方向键" in text
     assert "双击小窗" in text
+    assert "双击一行" in text
+    assert "按 Enter" in text
     assert "整组都会同样处理" in text
     assert "双击一条会话" in text
     assert "拾取属性" in text
