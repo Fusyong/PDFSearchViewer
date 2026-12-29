@@ -40,6 +40,61 @@ from .fields import fit_field, run_on_return
 
 # 可编辑下拉框的回车会把 returnPressed 连发两次，同一式子在短时间内只提交一次。
 _SUBMIT_GAP_S = 0.3
+_ZERO_BOX: BBox = (0.0, 0.0, 0.0, 0.0)
+
+
+def _box_or_zero(box: BBox | None) -> BBox:
+    return box if box is not None else _ZERO_BOX
+
+
+def check_params_from_query(
+    query: SearchQuery,
+    *,
+    page_offset: int,
+    last_display_page: int | None,
+) -> CheckParams:
+    """Turn a saved search into the form values ``apply_check`` already knows."""
+    style = query.style
+    left = _box_or_zero(style.region_left or style.region)
+    right = _box_or_zero(style.region_right or style.region)
+    use_page_range = query.page_from is not None or query.page_to is not None
+    page_from = 1
+    page_to: int | None = None
+    if use_page_range:
+        pdf_from = 0 if query.page_from is None else int(query.page_from)
+        page_from = to_display_page(pdf_from, page_offset)
+        if query.page_to is not None:
+            display_to = to_display_page(int(query.page_to), page_offset)
+            if last_display_page is None or display_to != last_display_page:
+                page_to = display_to
+    return CheckParams(
+        pattern=query.pattern,
+        is_regex=query.is_regex,
+        case_insensitive=query.case_insensitive,
+        whole_word=query.whole_word,
+        collapse_row_col_breaks=query.normalize.collapse_row_col_breaks,
+        dotall=query.dotall or query.normalize.collapse_single_newlines,
+        ignore_page_breaks=query.normalize.ignore_page_breaks,
+        strip_whitespace=query.normalize.strip_whitespace,
+        use_style=style.has_style_constraints(),
+        fonts=", ".join(style.fonts),
+        size_min=0.0 if style.size_min is None else float(style.size_min),
+        size_max=0.0 if style.size_max is None else float(style.size_max),
+        colors=", ".join(color_to_hex(color) for color in style.colors),
+        use_region=style.has_region_bounds(),
+        region_scope=style.region_scope.value,
+        region_left_x0=left[0],
+        region_left_y0=left[1],
+        region_left_x1=left[2],
+        region_left_y1=left[3],
+        region_right_x0=right[0],
+        region_right_y0=right[1],
+        region_right_x1=right[2],
+        region_right_y1=right[3],
+        use_page_range=use_page_range,
+        page_from=page_from,
+        page_to=page_to,
+    )
 
 
 class PatternBox(QComboBox):
@@ -726,6 +781,18 @@ class SearchPanel(QWidget):
                 widget.blockSignals(False)
         if params.use_style or params.use_region or params.use_page_range:
             self.set_bounds_open(True)
+
+    def apply_query(self, query: SearchQuery) -> None:
+        """Fill the form from a saved search. Does not run the search."""
+        params = check_params_from_query(
+            query,
+            page_offset=self.page_offset_value(),
+            last_display_page=self.last_display_page(),
+        )
+        self.apply_check(params)
+        self.set_bounds_open(
+            params.use_style or params.use_region or params.use_page_range
+        )
 
     def build_search_query(self) -> SearchQuery:
         """Text options only. Style, region, and page range are match bounds."""

@@ -306,7 +306,10 @@ class IndexCache:
         ).fetchone()
         if not row:
             return None
-        return _query_from_json(row["query_json"])
+        try:
+            return _query_from_json(row["query_json"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return None
 
 
 def _json_list(raw: object) -> list:

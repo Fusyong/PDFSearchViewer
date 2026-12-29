@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -185,6 +186,8 @@ class MainWindow(QMainWindow):
         self.camera = CameraSettings()
         self.render_session: PdfRenderSession | None = None
         self.current_search_id: int | None = None
+        # Query that produced ``hits``. Saving a session uses this, not later edits.
+        self._session_query: SearchQuery | None = None
         self._hit_by_id: dict[int, Hit] = {}
         # Hits currently shown (after the batch entry checkboxes).
         self._shown_by_id: dict[int, Hit] = {}
@@ -975,6 +978,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         self.hits = []
         self.current_search_id = None
+        self._session_query = None
         self._hit_by_id = {}
         self._shown_by_id = {}
         self.search_panel.hide_batch()
@@ -1055,6 +1059,7 @@ class MainWindow(QMainWindow):
                     "（可收窄检索式或范围后重新搜索）"
                 )
             self._install_hits(outcome.hits, status=status, focus_hits=focus_hits)
+            self._session_query = self.search_panel.build_query()
             if outcome.truncated:
                 QMessageBox.information(
                     self,
@@ -1234,6 +1239,7 @@ class MainWindow(QMainWindow):
                 "（请收窄批处理中的检索式）"
             )
         self._install_hits(combined, status=status, focus_hits=focus_hits)
+        self._session_query = self.search_panel.build_query()
         if truncated:
             QMessageBox.information(
                 self,
@@ -1297,7 +1303,7 @@ class MainWindow(QMainWindow):
         if not self.index or not self.hits:
             QMessageBox.information(self, "提示", "没有可保存的搜索结果")
             return
-        query = self.search_panel.build_query()
+        query = self._query_for_save()
         if self._batch_path:
             name = self._batch_path.stem
         else:
@@ -1321,6 +1327,7 @@ class MainWindow(QMainWindow):
             source_json=source_to_json(self._applied_parts),
         )
         self.current_search_id = sid
+        self._session_query = query
         self._refresh_sessions()
         self.statusBar().showMessage(f"已保存会话 #{sid}")
 
@@ -1353,6 +1360,9 @@ class MainWindow(QMainWindow):
             return
         if not self._open_session_document(record):
             return
+        query = self.cache.load_query(sid)
+        if query is not None:
+            self._restore_session_query(query)
         hits = self.cache.load_hits(sid)
         if self.index is not None:
             attach_highlight_boxes(hits, self.index)
@@ -1360,6 +1370,7 @@ class MainWindow(QMainWindow):
         self.detail_bar.clear()
         self.hits = hits
         self.current_search_id = sid
+        self._session_query = query
         self._hit_by_id = {h.hit_id: h for h in hits}
         if batch is not None and batch.entries:
             self._show_saved_batch(batch)
@@ -1422,6 +1433,24 @@ class MainWindow(QMainWindow):
                 "PDF 与保存会话时不一致，命中位置可能对不上。",
             )
         return True
+
+    def _query_for_save(self) -> SearchQuery:
+        """Search that produced the current hits, with the offset now on screen."""
+        if self._session_query is None:
+            return self.search_panel.build_query()
+        style = replace(self._session_query.style, page_offset=self._page_offset())
+        return replace(self._session_query, style=style)
+
+    def _restore_session_query(self, query: SearchQuery) -> None:
+        """Put the saved search back on the form. Does not search again."""
+        offset = int(query.style.page_offset)
+        self.file_list.set_page_offset(offset)
+        self.search_panel.set_page_offset(offset)
+        self.hit_grid.set_page_offset(offset)
+        self.page_view.set_page_offset(offset)
+        self.detail_bar.set_page_offset(offset)
+        self.search_panel.apply_query(query)
+        self._sync_region_overlay()
 
     def _show_saved_batch(self, batch: BatchSession) -> None:
         results, entry_of = apply_batch_session(batch, self.hits)
