@@ -232,9 +232,9 @@ class DocumentIndex:
 class ViewMode(str, Enum):
     """Hit-tile viewport preset."""
 
-    BOOK = "book"  # facing pages: even left, odd right
-    FIT_WIDTH = "fit_width"  # full page width (horizontal books)
-    FIT_HEIGHT = "fit_height"  # full page height (vertical books)
+    BOOK = "book"  # facing pages: even left, odd right; fit page width
+    FIT_WIDTH = "fit_width"  # full page width mapped into the tile
+    FIT_HEIGHT = "fit_height"  # full page height mapped into the tile
     LOCAL = "local"  # fixed window on the hit; default
 
 

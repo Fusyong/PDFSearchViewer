@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 import pymupdf
 import pytest
 
 from pdfsearchviewer.models import (
     AlignMode,
     CameraSettings,
+    Hit,
     RegionScope,
     SearchQuery,
     StyleFilter,
@@ -21,7 +26,7 @@ from pdfsearchviewer.page_numbers import (
     to_display_page,
     to_pdf_page,
 )
-from pdfsearchviewer.renderer import _clip_rect
+from pdfsearchviewer.renderer import _clip_rect, render_hit_image
 from pdfsearchviewer.search_engine import region_for_pdf_page, search
 
 # Reuse sample PDF fixtures from the search-engine suite
@@ -160,3 +165,157 @@ def test_camera_default_is_local_left():
     assert cam.tile_h == 60
     assert default_align_for_view(ViewMode.LOCAL) == AlignMode.LEFT
     assert default_align_for_view(ViewMode.FIT_HEIGHT) == AlignMode.TOP
+
+
+def test_clip_rect_fit_height_covers_page_height():
+    page = pymupdf.Rect(0, 0, 400, 600)
+    hit = (100.0, 200.0, 140.0, 220.0)
+    cam = CameraSettings(
+        zoom=1.0,
+        tile_w=220,
+        tile_h=60,
+        view_mode=ViewMode.FIT_HEIGHT,
+        align=AlignMode.TOP,
+    )
+    clip = _clip_rect(hit, page, cam)
+    assert abs(clip.y0 - page.y0) < 1e-6
+    assert abs(clip.height - page.height) < 1e-6
+
+
+def _marker_pdf() -> pymupdf.Document:
+    """A4 pages with colour marks on the edges, head, foot, and body."""
+    doc = pymupdf.open()
+    for _ in range(2):
+        page = doc.new_page(width=595, height=842)
+        page.draw_rect(pymupdf.Rect(16, 400, 36, 420), color=(1, 0, 0), fill=(1, 0, 0))
+        page.draw_rect(pymupdf.Rect(559, 400, 579, 420), color=(0, 0, 1), fill=(0, 0, 1))
+        page.draw_rect(pymupdf.Rect(280, 12, 315, 32), color=(0, 0.6, 0), fill=(0, 0.6, 0))
+        page.draw_rect(pymupdf.Rect(280, 810, 315, 830), color=(0.7, 0, 0.7), fill=(0.7, 0, 0.7))
+        page.draw_rect(pymupdf.Rect(300, 400, 340, 420), color=(0, 0, 0), fill=(0, 0, 0))
+    return doc
+
+
+def _hit(page: int, bbox: tuple[float, float, float, float]) -> Hit:
+    return Hit(page + 1, page, "标", "标", bbox, 0, 1, "F", 12.0, 0)
+
+
+def _color_xs(img, match) -> list[int]:
+    xs: list[int] = []
+    for y in range(img.height()):
+        for x in range(img.width()):
+            if match(img.pixelColor(x, y)):
+                xs.append(x)
+    return xs
+
+
+def _color_ys(img, match) -> list[int]:
+    ys: list[int] = []
+    for y in range(img.height()):
+        for x in range(img.width()):
+            if match(img.pixelColor(x, y)):
+                ys.append(y)
+    return ys
+
+
+def _is_red(color) -> bool:
+    return color.red() > 180 and color.green() < 80 and color.blue() < 80
+
+
+def _is_blue(color) -> bool:
+    return color.blue() > 180 and color.red() < 80 and color.green() < 80
+
+
+def _is_green(color) -> bool:
+    return color.green() > 100 and color.red() < 80 and color.blue() < 80
+
+
+def _is_magenta(color) -> bool:
+    return color.red() > 120 and color.blue() > 120 and color.green() < 80
+
+
+def _is_black(color) -> bool:
+    return color.red() < 40 and color.green() < 40 and color.blue() < 40
+
+
+def test_local_default_keeps_the_hit_visible():
+    doc = _marker_pdf()
+    try:
+        img = render_hit_image(
+            doc, _hit(0, (300.0, 400.0, 340.0, 420.0)), CameraSettings(), highlight=False
+        )
+    finally:
+        doc.close()
+    assert img.width() == 220
+    assert img.height() == 60
+    assert _color_xs(img, _is_black)
+
+
+def test_fit_width_default_shows_both_side_edges():
+    doc = _marker_pdf()
+    try:
+        img = render_hit_image(
+            doc,
+            _hit(0, (300.0, 400.0, 340.0, 420.0)),
+            CameraSettings(view_mode=ViewMode.FIT_WIDTH),
+            highlight=False,
+        )
+    finally:
+        doc.close()
+    red_xs = _color_xs(img, _is_red)
+    blue_xs = _color_xs(img, _is_blue)
+    assert red_xs and blue_xs
+    assert max(red_xs) < min(blue_xs)
+    assert min(red_xs) < img.width() * 0.2
+    assert max(blue_xs) > img.width() * 0.8
+    assert _color_xs(img, _is_black)
+
+
+def test_book_default_keeps_left_and_right_page_positions_symmetric():
+    doc = _marker_pdf()
+    cam = CameraSettings(view_mode=ViewMode.BOOK)
+    try:
+        # pdf 1 is display page 2, the left page: outer edge is the left mark.
+        left = render_hit_image(
+            doc, _hit(1, (16.0, 400.0, 36.0, 420.0)), cam, highlight=False
+        )
+        # pdf 0 is display page 1, the right page: outer edge is the right mark.
+        right = render_hit_image(
+            doc, _hit(0, (559.0, 400.0, 579.0, 420.0)), cam, highlight=False
+        )
+        left_inner = render_hit_image(
+            doc, _hit(1, (559.0, 400.0, 579.0, 420.0)), cam, highlight=False
+        )
+        right_inner = render_hit_image(
+            doc, _hit(0, (16.0, 400.0, 36.0, 420.0)), cam, highlight=False
+        )
+    finally:
+        doc.close()
+    left_outer = _color_xs(left, _is_red)
+    right_outer = _color_xs(right, _is_blue)
+    left_gutter = _color_xs(left_inner, _is_blue)
+    right_gutter = _color_xs(right_inner, _is_red)
+    assert left_outer and right_outer and left_gutter and right_gutter
+    assert max(left_outer) < left.width() * 0.25
+    assert min(right_outer) > right.width() * 0.75
+    assert min(left_gutter) > left.width() * 0.75
+    assert max(right_gutter) < right.width() * 0.25
+
+
+def test_fit_height_default_shows_head_and_foot():
+    doc = _marker_pdf()
+    try:
+        img = render_hit_image(
+            doc,
+            _hit(0, (300.0, 400.0, 340.0, 420.0)),
+            CameraSettings(view_mode=ViewMode.FIT_HEIGHT, align=AlignMode.TOP),
+            highlight=False,
+        )
+    finally:
+        doc.close()
+    head_ys = _color_ys(img, _is_green)
+    foot_ys = _color_ys(img, _is_magenta)
+    assert head_ys and foot_ys
+    assert max(head_ys) < min(foot_ys)
+    assert min(head_ys) < img.height() * 0.2
+    assert max(foot_ys) > img.height() * 0.8
+    assert _color_xs(img, _is_black)

@@ -11,17 +11,41 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from .binder import LogicalPage
 from .models import AlignMode, BBox, CameraSettings, Hit, ViewMode
 
+_MIN_ZOOM = 0.01
+
+
+def _user_zoom(camera: CameraSettings) -> float:
+    return camera.zoom if camera.zoom > 0 else 1.0
+
+
+def _effective_zoom(page_rect: pymupdf.Rect, camera: CameraSettings) -> float:
+    """Scale used to paint a hit tile.
+
+    Local keeps the camera zoom (1 = PDF point size). Fit-width and book
+    treat zoom 1 as page width equals tile width. Fit-height treats zoom 1
+    as page height equals tile height. Other zoom values multiply that fit.
+    """
+    user = _user_zoom(camera)
+    if camera.view_mode in (ViewMode.BOOK, ViewMode.FIT_WIDTH):
+        fit = camera.tile_w / max(page_rect.width, 1.0)
+        return max(fit * user, _MIN_ZOOM)
+    if camera.view_mode == ViewMode.FIT_HEIGHT:
+        fit = camera.tile_h / max(page_rect.height, 1.0)
+        return max(fit * user, _MIN_ZOOM)
+    return max(user, _MIN_ZOOM)
+
 
 def _view_size_pts(
     page_rect: pymupdf.Rect,
     camera: CameraSettings,
 ) -> tuple[float, float]:
+    zoom = _effective_zoom(page_rect, camera)
     # BOOK uses the same clip geometry as FIT_WIDTH (full page width strip)
     if camera.view_mode in (ViewMode.BOOK, ViewMode.FIT_WIDTH):
-        return page_rect.width, camera.tile_h / camera.zoom
+        return page_rect.width, camera.tile_h / zoom
     if camera.view_mode == ViewMode.FIT_HEIGHT:
-        return camera.tile_w / camera.zoom, page_rect.height
-    return camera.tile_w / camera.zoom, camera.tile_h / camera.zoom
+        return camera.tile_w / zoom, page_rect.height
+    return camera.tile_w / zoom, camera.tile_h / zoom
 
 
 def _clip_rect(
@@ -93,6 +117,29 @@ def _pad_offsets(
     return x, y
 
 
+def _tile_offsets(
+    img_w: int,
+    img_h: int,
+    camera: CameraSettings,
+    hit_bbox: BBox,
+    clip: pymupdf.Rect,
+    scale: float,
+) -> tuple[int, int]:
+    """Place the clip image in the tile. Overflow keeps the hit in view."""
+    x, y = _pad_offsets(
+        img_w, img_h, camera.tile_w, camera.tile_h, camera.align
+    )
+    if img_w > camera.tile_w:
+        hit_cx = ((hit_bbox[0] + hit_bbox[2]) / 2 - clip.x0) * scale
+        x = int(round(camera.tile_w / 2 - hit_cx))
+        x = min(0, max(camera.tile_w - img_w, x))
+    if img_h > camera.tile_h:
+        hit_cy = ((hit_bbox[1] + hit_bbox[3]) / 2 - clip.y0) * scale
+        y = int(round(camera.tile_h / 2 - hit_cy))
+        y = min(0, max(camera.tile_h - img_h, y))
+    return x, y
+
+
 def render_hit_image(
     doc: pymupdf.Document,
     hit: Hit,
@@ -102,13 +149,13 @@ def render_hit_image(
     page = doc[hit.page]
     page_rect = page.rect
     clip = _clip_rect(hit.bbox, page_rect, camera)
-    mat = pymupdf.Matrix(camera.zoom, camera.zoom)
+    scale = _effective_zoom(page_rect, camera)
+    mat = pymupdf.Matrix(scale, scale)
     pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
     fmt = QImage.Format.Format_RGB888
     img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
 
     if highlight and not clip.is_empty:
-        scale = camera.zoom
         painter = QPainter(img)
         painter.setPen(QPen(QColor(255, 80, 0, 220), 2))
         for box in hit.boxes_for_highlight():
@@ -132,8 +179,8 @@ def render_hit_image(
         out = QImage(camera.tile_w, camera.tile_h, QImage.Format.Format_RGB888)
         out.fill(QColor(240, 240, 240))
         painter = QPainter(out)
-        x, y = _pad_offsets(
-            img.width(), img.height(), camera.tile_w, camera.tile_h, camera.align
+        x, y = _tile_offsets(
+            img.width(), img.height(), camera, hit.bbox, clip, scale
         )
         painter.drawImage(x, y, img)
         painter.end()
