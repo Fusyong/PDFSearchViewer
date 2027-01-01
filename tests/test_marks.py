@@ -162,18 +162,42 @@ def test_tile_overlays_page_and_mark_on_the_screenshot(qapp: QApplication):
     tile.show()
     qapp.processEvents()
     image = tile.image_label.geometry()
-    shot_x = image.x() + (image.width() - pix.width()) // 2
-    shot_y = image.y() + (image.height() - pix.height()) // 2
     caption = tile.caption.geometry()
     mark_right = tile.mark_cb.mapTo(tile, tile.mark_cb.rect().topRight()).x()
+    pix_w = int(round(pix.deviceIndependentSize().width()))
+    pix_h = int(round(pix.deviceIndependentSize().height()))
+    shot_x = image.x() + (image.width() - pix_w) // 2
+    shot_y = image.y() + (image.height() - pix_h) // 2
     assert caption.left() == shot_x
-    assert caption.bottom() == shot_y + pix.height() - 1
+    assert caption.bottom() == shot_y + pix_h - 1
     assert caption.right() == mark_right
-    assert caption.width() < pix.width()
+    assert caption.width() < pix_w
     meta_pos = tile.meta.mapTo(tile, tile.meta.rect().center())
     mark_pos = tile.mark_cb.mapTo(tile, tile.mark_cb.rect().center())
     assert caption.contains(meta_pos)
     assert caption.contains(mark_pos)
+    tile.close()
+
+
+def test_tile_caption_uses_logical_pixmap_size_on_hidpi(qapp: QApplication):
+    tile = HitTile(_hit(7, None, page=4), page_offset=2)
+    tile.setFixedSize(240, 80)
+    pix = QPixmap(275, 75)
+    pix.setDevicePixelRatio(1.25)
+    pix.fill(QColor(40, 40, 40))
+    tile.set_pixmap(pix)
+    tile.show()
+    qapp.processEvents()
+    image = tile.image_label.geometry()
+    caption = tile.caption.geometry()
+    pix_w = int(round(pix.deviceIndependentSize().width()))
+    pix_h = int(round(pix.deviceIndependentSize().height()))
+    shot_x = image.x() + (image.width() - pix_w) // 2
+    shot_y = image.y() + (image.height() - pix_h) // 2
+    assert pix_w == 220
+    assert pix_h == 60
+    assert caption.left() == shot_x
+    assert caption.bottom() == shot_y + pix_h - 1
     tile.close()
 
 

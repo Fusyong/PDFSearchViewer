@@ -177,10 +177,13 @@ class HitTile(QFrame):
         pix = label.pixmap()
         if pix is None or pix.isNull():
             return geo
-        width = min(pix.width(), geo.width())
-        height = min(pix.height(), geo.height())
-        x = geo.x() + max(0, (geo.width() - pix.width()) // 2)
-        y = geo.y() + max(0, (geo.height() - pix.height()) // 2)
+        dip = pix.deviceIndependentSize()
+        pix_w = max(1, int(round(dip.width())))
+        pix_h = max(1, int(round(dip.height())))
+        width = min(pix_w, geo.width())
+        height = min(pix_h, geo.height())
+        x = geo.x() + max(0, (geo.width() - pix_w) // 2)
+        y = geo.y() + max(0, (geo.height() - pix_h) // 2)
         return QRect(x, y, width, height)
 
     def _place_caption(self) -> None:

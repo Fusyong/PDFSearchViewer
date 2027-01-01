@@ -45,7 +45,7 @@ from ..region_edit import (
     pdf_to_widget,
     widget_to_pdf,
 )
-from ..renderer import PdfRenderSession
+from ..renderer import PdfRenderSession, image_logical_size, normalize_pixel_ratio
 from .fields import hide_spin_buttons, run_on_return
 from .toolbar_scroll import ToolbarScroll
 
@@ -168,11 +168,19 @@ class _PageCanvas(QLabel):
         self._text_selection = list(boxes)
         self._paint()
 
-    def set_blank_placeholder(self, width: int, height: int) -> None:
+    def set_blank_placeholder(
+        self, width: int, height: int, pixel_ratio: float = 1.0
+    ) -> None:
         """Grey stand-in for an empty side of a book/facing spread."""
         self.pdf_page = None
         w, h = max(1, width), max(1, height)
-        img = QImage(w, h, QImage.Format.Format_RGB888)
+        dpr = normalize_pixel_ratio(pixel_ratio)
+        img = QImage(
+            max(1, int(round(w * dpr))),
+            max(1, int(round(h * dpr))),
+            QImage.Format.Format_RGB888,
+        )
+        img.setDevicePixelRatio(dpr)
         img.fill(QColor(235, 235, 235))
         self.set_page_image(img, 1.0, (0.0, 0.0), [], page_bounds=(0.0, 0.0, float(w), float(h)))
 
@@ -202,7 +210,8 @@ class _PageCanvas(QLabel):
         if page_bounds is not None:
             self._page_bounds = page_bounds
         elif image is not None and not image.isNull() and zoom > 0:
-            self._page_bounds = (0.0, 0.0, image.width() / zoom, image.height() / zoom)
+            logical_w, logical_h = image_logical_size(image)
+            self._page_bounds = (0.0, 0.0, logical_w / zoom, logical_h / zoom)
         else:
             self._page_bounds = (0.0, 0.0, 0.0, 0.0)
         self._paint()
@@ -952,16 +961,21 @@ class PageView(QWidget):
         return boxes
 
     def _fill_canvas(self, canvas: _PageCanvas, pdf_page: int | None, z: float) -> None:
+        dpr = normalize_pixel_ratio(self.devicePixelRatioF())
         if not self._session or pdf_page is None:
             # Size blank from the sibling page when possible.
             sibling = self._page
             if self._session and 0 <= sibling < self._session.page_count:
                 r = self._session.page_rect(sibling)
-                canvas.set_blank_placeholder(max(1, int(r.width * z)), max(1, int(r.height * z)))
+                canvas.set_blank_placeholder(
+                    max(1, int(r.width * z)),
+                    max(1, int(r.height * z)),
+                    pixel_ratio=dpr,
+                )
             else:
                 canvas.clear_page()
             return
-        img = self._session.render_page(pdf_page, z)
+        img = self._session.render_page(pdf_page, z, pixel_ratio=dpr)
         rect = self._session.page_rect(pdf_page)
         canvas.pdf_page = pdf_page
         canvas.set_page_image(
@@ -1152,4 +1166,19 @@ class PageView(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self._zoom_mode in (ZoomMode.FIT_WIDTH, ZoomMode.FIT_PAGE, ZoomMode.FIT_CONTENT):
+            self._render()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # A hidden tab can keep the placeholder viewport; fit again once shown.
+        if self._session and self._zoom_mode in (
+            ZoomMode.FIT_WIDTH,
+            ZoomMode.FIT_PAGE,
+            ZoomMode.FIT_CONTENT,
+        ):
+            self._render()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
             self._render()

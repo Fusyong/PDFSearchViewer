@@ -29,12 +29,13 @@ def _pump(qapp: QApplication, turns: int = 6) -> None:
 def _assert_fits_page(view: PageView) -> None:
     pix = view.canvas.pixmap()
     assert pix is not None and not pix.isNull()
-    vp = view._viewport_pixels()
-    assert vp is not None and vp[0] > 800 and vp[1] > 500
+    vp = view._viewport_size()
+    assert vp[0] > 800 and vp[1] > 500
     rect = view._session.page_rect(0)
-    z = min(vp[0] / rect.width, vp[1] / rect.height)
-    assert abs(pix.width() - rect.width * z) <= 4
-    assert abs(pix.height() - rect.height * z) <= 4
+    z = view._effective_zoom()
+    dpr = pix.devicePixelRatio() or 1.0
+    assert abs(pix.width() / dpr - rect.width * z) <= 4
+    assert abs(pix.height() / dpr - rect.height * z) <= 4
     assert view._zoom_mode == ZoomMode.FIT_PAGE
 
 
