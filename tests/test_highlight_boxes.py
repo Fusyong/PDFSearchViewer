@@ -224,7 +224,7 @@ def test_render_wrap_hit_does_not_paint_the_union_rectangle():
     boxes = hit.boxes_for_highlight()
     assert len(boxes) == 2
     assert hit.bbox[2] - hit.bbox[0] > 80.0
-    camera = CameraSettings(zoom=2.0, tile_w=400, tile_h=240, margin=8.0)
+    camera = CameraSettings(zoom=2.0, tile_w=400, tile_h=240)
     doc = pymupdf.open(idx.path)
     try:
         img = render_hit_image(doc, hit, camera, highlight=True)

@@ -260,12 +260,11 @@ def default_align_for_view(mode: ViewMode) -> AlignMode:
 @dataclass
 class CameraSettings:
     zoom: float = 1.0
-    margin: float = 12.0
     pan_x: float = 0.0
     pan_y: float = 0.0
     tile_w: int = 220
     tile_h: int = 60
-    columns: int = 4  # lane count: columns when ROW, rows when COLUMN (ignored in BOOK)
+    columns: int = 2  # lane count: columns when ROW, rows when COLUMN (ignored in BOOK)
     view_mode: ViewMode = ViewMode.LOCAL
     align: AlignMode = AlignMode.LEFT
     layout: LayoutMode = LayoutMode.ROW

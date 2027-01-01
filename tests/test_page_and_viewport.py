@@ -27,6 +27,7 @@ from pdfsearchviewer.page_numbers import (
     to_pdf_page,
 )
 from pdfsearchviewer.renderer import _clip_rect, render_hit_image
+from pdfsearchviewer.tile_layout import camera_for_display
 from pdfsearchviewer.search_engine import region_for_pdf_page, search
 
 # Reuse sample PDF fixtures from the search-engine suite
@@ -70,7 +71,7 @@ def test_clip_rect_fit_width_left():
         view_mode=ViewMode.FIT_WIDTH,
         align=AlignMode.LEFT,
     )
-    clip = _clip_rect(hit, page, cam)
+    clip = _clip_rect(hit, page, camera_for_display(cam))
     assert abs(clip.x0 - page.x0) < 1e-6
     assert abs(clip.width - page.width) < 1e-6
 
@@ -85,7 +86,7 @@ def test_clip_rect_local_center():
         view_mode=ViewMode.LOCAL,
         align=AlignMode.CENTER,
     )
-    clip = _clip_rect(hit, page, cam)
+    clip = _clip_rect(hit, page, camera_for_display(cam))
     assert clip.x0 < 120 < clip.x1
     assert clip.y0 < 210 < clip.y1
 
@@ -152,7 +153,7 @@ def test_clip_rect_book_like_fit_width():
         view_mode=ViewMode.BOOK,
         align=AlignMode.LEFT,
     )
-    clip = _clip_rect(hit, page, cam)
+    clip = _clip_rect(hit, page, camera_for_display(cam))
     assert abs(clip.x0 - page.x0) < 1e-6
     assert abs(clip.width - page.width) < 1e-6
 
@@ -163,6 +164,7 @@ def test_camera_default_is_local_left():
     assert cam.align == AlignMode.LEFT
     assert cam.zoom == 1.0
     assert cam.tile_h == 60
+    assert cam.columns == 2
     assert default_align_for_view(ViewMode.LOCAL) == AlignMode.LEFT
     assert default_align_for_view(ViewMode.FIT_HEIGHT) == AlignMode.TOP
 
@@ -177,7 +179,7 @@ def test_clip_rect_fit_height_covers_page_height():
         view_mode=ViewMode.FIT_HEIGHT,
         align=AlignMode.TOP,
     )
-    clip = _clip_rect(hit, page, cam)
+    clip = _clip_rect(hit, page, camera_for_display(cam))
     assert abs(clip.y0 - page.y0) < 1e-6
     assert abs(clip.height - page.height) < 1e-6
 
@@ -319,3 +321,61 @@ def test_fit_height_default_shows_head_and_foot():
     assert min(head_ys) < img.height() * 0.2
     assert max(foot_ys) > img.height() * 0.8
     assert _color_xs(img, _is_black)
+
+
+def test_fit_width_zoom_keeps_both_side_edges():
+    doc = _marker_pdf()
+    try:
+        img = render_hit_image(
+            doc,
+            _hit(0, (300.0, 400.0, 340.0, 420.0)),
+            CameraSettings(view_mode=ViewMode.FIT_WIDTH, zoom=2.0),
+            highlight=False,
+        )
+    finally:
+        doc.close()
+    assert img.width() == 440
+    assert img.height() == 120
+    red_xs = _color_xs(img, _is_red)
+    blue_xs = _color_xs(img, _is_blue)
+    assert red_xs and blue_xs
+    assert min(red_xs) < img.width() * 0.2
+    assert max(blue_xs) > img.width() * 0.8
+
+
+def test_book_zoom_keeps_fore_edge_visible():
+    doc = _marker_pdf()
+    cam = CameraSettings(view_mode=ViewMode.BOOK, zoom=2.0)
+    try:
+        left = render_hit_image(
+            doc, _hit(1, (300.0, 400.0, 340.0, 420.0)), cam, highlight=False
+        )
+        right = render_hit_image(
+            doc, _hit(0, (300.0, 400.0, 340.0, 420.0)), cam, highlight=False
+        )
+    finally:
+        doc.close()
+    left_fore = _color_xs(left, _is_red)
+    right_fore = _color_xs(right, _is_blue)
+    assert left_fore and right_fore
+    assert max(left_fore) < left.width() * 0.25
+    assert min(right_fore) > right.width() * 0.75
+
+
+def test_fit_modes_ignore_pan():
+    page = pymupdf.Rect(0, 0, 400, 600)
+    hit = (100.0, 200.0, 140.0, 220.0)
+    plain = camera_for_display(
+        CameraSettings(view_mode=ViewMode.FIT_WIDTH, zoom=2.0, tile_w=220, tile_h=60)
+    )
+    panned = camera_for_display(
+        CameraSettings(
+            view_mode=ViewMode.FIT_WIDTH,
+            zoom=2.0,
+            tile_w=220,
+            tile_h=60,
+            pan_x=80.0,
+            pan_y=40.0,
+        )
+    )
+    assert _clip_rect(hit, page, plain) == _clip_rect(hit, page, panned)

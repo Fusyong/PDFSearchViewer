@@ -15,14 +15,18 @@ from PySide6.QtWidgets import (
 
 from ..models import CameraSettings, Hit, LayoutMode, ViewMode
 from ..page_numbers import spread_left_page, to_display_page
+from ..tile_layout import (
+    GRID_MARGIN,
+    GRID_SPACING,
+    TILE_CHROME,
+    display_tile_size,
+    fills_width,
+)
 from .hit_tile import HitTile
-
-# Frame plus equal padding on every side of the screenshot.
-_TILE_CHROME = 20
 
 
 def tile_outer_size(tile_w: int, tile_h: int) -> QSize:
-    return QSize(tile_w + _TILE_CHROME, tile_h + _TILE_CHROME)
+    return QSize(tile_w + TILE_CHROME, tile_h + TILE_CHROME)
 
 
 class _EmptyPageSlot(QFrame):
@@ -125,19 +129,23 @@ class HitGrid(QScrollArea):
         )
         self._container = QWidget()
         self._grid = QGridLayout(self._container)
-        self._grid.setSpacing(8)
+        self._grid.setContentsMargins(GRID_MARGIN, GRID_MARGIN, GRID_MARGIN, GRID_MARGIN)
+        self._grid.setSpacing(GRID_SPACING)
         self.setWidget(self._container)
 
         self._hits: list[Hit] = []
         self._tiles: dict[int, HitTile] = {}
+        self._empties: list[_EmptyPageSlot] = []
         self._cells: dict[tuple[int, int], int] = {}
         self._cell_of: dict[int, tuple[int, int]] = {}
         self._filter_ids: set[int] | None = None
         self._camera = CameraSettings()
+        self._display_size = display_tile_size(self._camera)
         self._page_offset = 0
         self._selected: int | None = None
         self._selected_ids: set[int] = set()
         self._key_filter_installed = False
+        self._syncing_fill = False
         self._placeholder = QLabel("暂无命中")
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._grid.addWidget(self._placeholder, 0, 0)
@@ -146,10 +154,16 @@ class HitGrid(QScrollArea):
         self.horizontalScrollBar().valueChanged.connect(lambda _: self.request_visible_render())
         self._install_key_filter()
 
+    def viewport_width(self) -> int:
+        return max(0, self.viewport().width())
+
+    def display_size(self) -> tuple[int, int]:
+        return display_tile_size(self._camera, self.viewport_width())
+
     def set_camera(self, camera: CameraSettings) -> None:
         self._camera = camera
-        for tile in self._tiles.values():
-            tile.setFixedSize(tile_outer_size(camera.tile_w, camera.tile_h))
+        self._display_size = self.display_size()
+        self._apply_tile_sizes()
 
     def set_page_offset(self, offset: int) -> None:
         rebuild = offset != self._page_offset and self._camera.view_mode == ViewMode.BOOK
@@ -217,10 +231,11 @@ class HitGrid(QScrollArea):
                 w.setParent(None)
                 w.deleteLater()
         self._tiles.clear()
+        self._empties.clear()
 
     def _make_tile(self, hit: Hit) -> HitTile:
         tile = HitTile(hit, page_offset=self._page_offset)
-        tile.setFixedSize(tile_outer_size(self._camera.tile_w, self._camera.tile_h))
+        tile.setFixedSize(tile_outer_size(*self._display_size))
         tile.clicked.connect(self._on_tile_clicked)
         tile.double_clicked.connect(self.hit_activated.emit)
         tile.mark_changed.connect(self._on_tile_mark)
@@ -230,9 +245,30 @@ class HitGrid(QScrollArea):
         return tile
 
     def _empty_slot(self, display_page: int | None) -> _EmptyPageSlot:
-        return _EmptyPageSlot(
-            display_page, self._camera.tile_w, self._camera.tile_h
-        )
+        slot = _EmptyPageSlot(display_page, *self._display_size)
+        self._empties.append(slot)
+        return slot
+
+    def _apply_tile_sizes(self) -> None:
+        outer = tile_outer_size(*self._display_size)
+        for tile in self._tiles.values():
+            tile.setFixedSize(outer)
+        for slot in self._empties:
+            slot.setFixedSize(outer)
+
+    def _sync_fill_size(self) -> None:
+        if self._syncing_fill or not fills_width(self._camera):
+            return
+        size = self.display_size()
+        if size == self._display_size:
+            return
+        self._syncing_fill = True
+        try:
+            self._display_size = size
+            self._apply_tile_sizes()
+            self.force_rerender_all_visible()
+        finally:
+            self._syncing_fill = False
 
     def _rebuild_book(self, hits: list[Hit]) -> None:
         """Two columns: even display left, odd right. One hit per row, match order."""
@@ -284,6 +320,7 @@ class HitGrid(QScrollArea):
             self._grid.setColumnStretch(0, 1)
             return
 
+        self._display_size = self.display_size()
         if self._camera.view_mode == ViewMode.BOOK:
             self._rebuild_book(hits)
         else:
@@ -313,8 +350,25 @@ class HitGrid(QScrollArea):
         if hit_id is None:
             return
         tile = self._tiles.get(hit_id)
-        if tile is not None:
-            self.ensureWidgetVisible(tile, 24, 24)
+        if tile is None:
+            return
+        self.ensureWidgetVisible(tile, 24, 24)
+        if self._camera.view_mode == ViewMode.BOOK:
+            self._reveal_book_fore_edge(hit_id, tile)
+
+    def _reveal_book_fore_edge(self, hit_id: int, tile: HitTile) -> None:
+        """Keep the current page's outer edge (切口) in the viewport."""
+        hit = self.get_hit(hit_id)
+        if hit is None:
+            return
+        disp = to_display_page(hit.page, self._page_offset)
+        geo = tile.geometry()
+        view_w = self.viewport().width()
+        bar = self.horizontalScrollBar()
+        if disp % 2 == 0:
+            bar.setValue(max(bar.minimum(), geo.left() - GRID_MARGIN))
+        else:
+            bar.setValue(min(bar.maximum(), geo.right() - view_w + GRID_MARGIN))
 
     def _on_tile_clicked(self, hit_id: int, ctrl: bool = False) -> None:
         if ctrl:
@@ -382,6 +436,11 @@ class HitGrid(QScrollArea):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._install_key_filter()
+        self._sync_fill_size()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_fill_size()
 
     def _move_selection(self, d_row: int, d_col: int) -> None:
         # Book layout is one hit per row in match order; arrows follow that order

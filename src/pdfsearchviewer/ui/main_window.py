@@ -317,10 +317,6 @@ class MainWindow(QMainWindow):
         self.zoom_spin.setSingleStep(0.25)
         self.zoom_spin.setValue(self.camera.zoom)
         fit_field(self.zoom_spin, "8.00")
-        self.margin_spin = QDoubleSpinBox()
-        self.margin_spin.setRange(0, 100)
-        self.margin_spin.setValue(self.camera.margin)
-        fit_field(self.margin_spin, "100.00")
         self.pan_x_spin = QDoubleSpinBox()
         self.pan_x_spin.setRange(-500, 500)
         self.pan_x_spin.setValue(0)
@@ -348,20 +344,23 @@ class MainWindow(QMainWindow):
 
         cam_row = QHBoxLayout()
         cam_row.setSpacing(2)
+        self._cam_labels: dict[QWidget, QLabel] = {}
         for widget, label in (
             (self.view_mode_combo, "视窗"),
             (self.align_combo, "对齐"),
             (self.layout_combo, "排列"),
             (self.zoom_spin, "缩放"),
-            (self.margin_spin, "边距"),
             (self.pan_x_spin, "平移X"),
             (self.pan_y_spin, "平移Y"),
             (self.tile_w_spin, "窗宽"),
             (self.tile_h_spin, "窗高"),
         ):
-            cam_row.addWidget(QLabel(label))
+            lab = QLabel(label)
+            self._cam_labels[widget] = lab
+            cam_row.addWidget(lab)
             cam_row.addWidget(widget)
             run_on_return(widget, self._apply_camera)
+        self._cam_labels[self.cols_spin] = self.cols_label
         cam_row.addWidget(self.cols_label)
         cam_row.addWidget(self.cols_spin)
         run_on_return(self.cols_spin, self._apply_camera)
@@ -454,6 +453,11 @@ class MainWindow(QMainWindow):
         files_w = self.file_list.minimumSizeHint().width()
         # File-list buttons already sit near two thirds of the form; don't clip them.
         self._left_pane.setMinimumWidth(max(files_w, (form_w * 2) // 3))
+
+    def changeEvent(self, event) -> None:  # noqa: N802 — Qt API
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange and self.render_session:
+            self.hit_grid.force_rerender_all_visible()
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt API
         super().showEvent(event)
@@ -1505,13 +1509,29 @@ class MainWindow(QMainWindow):
             self.align_combo.setCurrentIndex(idx)
         self._syncing_align = False
         book = mode == ViewMode.BOOK
-        self.layout_combo.setEnabled(not book)
-        self.cols_spin.setEnabled(not book)
-        self.cols_label.setEnabled(not book)
         if book:
             self.cols_label.setText("对页")
         else:
             self._on_layout_changed()
+        self._sync_camera_controls()
+
+    def _set_camera_control_enabled(self, widget: QWidget, enabled: bool) -> None:
+        widget.setEnabled(enabled)
+        label = self._cam_labels.get(widget)
+        if label is not None:
+            label.setEnabled(enabled)
+
+    def _sync_camera_controls(self) -> None:
+        """Gray out controls that the current view mode does not use."""
+        mode = ViewMode(self.view_mode_combo.currentData())
+        local = mode == ViewMode.LOCAL
+        book = mode == ViewMode.BOOK
+        self._set_camera_control_enabled(self.layout_combo, not book)
+        self._set_camera_control_enabled(self.cols_spin, not book)
+        self._set_camera_control_enabled(self.pan_x_spin, local)
+        self._set_camera_control_enabled(self.pan_y_spin, local)
+        self._set_camera_control_enabled(self.tile_w_spin, local)
+        self._set_camera_control_enabled(self.tile_h_spin, local)
 
     def _on_layout_changed(self, *_args) -> None:
         layout = LayoutMode(self.layout_combo.currentData())
@@ -1520,7 +1540,6 @@ class MainWindow(QMainWindow):
     def _apply_camera(self) -> None:
         self.camera = CameraSettings(
             zoom=self.zoom_spin.value(),
-            margin=self.margin_spin.value(),
             pan_x=self.pan_x_spin.value(),
             pan_y=self.pan_y_spin.value(),
             tile_w=self.tile_w_spin.value(),
@@ -1530,6 +1549,7 @@ class MainWindow(QMainWindow):
             align=AlignMode(self.align_combo.currentData()),
             layout=LayoutMode(self.layout_combo.currentData()),
         )
+        self._sync_camera_controls()
         self.hit_grid.set_camera(self.camera)
         self.hit_grid.set_hits(self._presentation_hits(), self.hit_grid.filter_ids)
         self.hit_grid.force_rerender_all_visible()
@@ -1546,7 +1566,12 @@ class MainWindow(QMainWindow):
             if not hit:
                 continue
             try:
-                img = self.render_session.render(hit, self.camera)
+                img = self.render_session.render(
+                    hit,
+                    self.camera,
+                    pixel_ratio=self.devicePixelRatioF(),
+                    viewport_width=self.hit_grid.viewport_width(),
+                )
                 self.hit_grid.update_tile_pixmap(hid, QPixmap.fromImage(img))
             except Exception:
                 continue

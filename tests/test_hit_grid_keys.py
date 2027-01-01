@@ -380,3 +380,20 @@ def test_tile_padding_matches_on_every_side(qapp: QApplication):
     extra_h = tile.height() - cam.tile_h
     assert extra_w == extra_h
     _close(grid, qapp)
+
+
+def test_fit_width_and_book_tiles_fill_the_grid(qapp: QApplication):
+    grid = HitGrid()
+    grid.set_camera(CameraSettings(view_mode=ViewMode.FIT_WIDTH, columns=2))
+    grid.set_hits([_hit(1, 0), _hit(2, 1)])
+    _show(grid, qapp)
+    fit_w = grid._tiles[1].width()
+    assert fit_w > 200
+    assert grid._tiles[1].width() == grid._tiles[2].width()
+
+    grid.set_camera(CameraSettings(view_mode=ViewMode.BOOK))
+    grid.set_hits([_hit(1, 0), _hit(2, 1)])
+    qapp.processEvents()
+    assert grid._tiles[1].width() == grid._tiles[2].width()
+    assert grid._tiles[1].width() > 200
+    _close(grid, qapp)

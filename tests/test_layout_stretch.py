@@ -188,3 +188,46 @@ def test_left_search_scrolls_when_the_window_is_short(qapp, tmp_path):
     finally:
         window.close()
         window.cache.close()
+
+
+def test_camera_toolbar_hides_margin_and_grays_unused_controls(qapp, tmp_path):
+    window = MainWindow(
+        cache_path=tmp_path / "cache.sqlite3",
+        checks_dir=tmp_path / "checks",
+    )
+    try:
+        window.show()
+        qapp.processEvents()
+        assert not hasattr(window, "margin_spin")
+        assert window.cols_spin.value() == 2
+        assert window.pan_x_spin.isEnabled()
+        assert window.tile_w_spin.isEnabled()
+
+        idx = window.view_mode_combo.findData("book")
+        window.view_mode_combo.setCurrentIndex(idx)
+        qapp.processEvents()
+        assert not window.pan_x_spin.isEnabled()
+        assert not window.pan_y_spin.isEnabled()
+        assert not window.tile_w_spin.isEnabled()
+        assert not window.tile_h_spin.isEnabled()
+        assert not window.layout_combo.isEnabled()
+        assert not window.cols_spin.isEnabled()
+        assert window.zoom_spin.isEnabled()
+        assert window.align_combo.isEnabled()
+
+        idx = window.view_mode_combo.findData("fit_width")
+        window.view_mode_combo.setCurrentIndex(idx)
+        qapp.processEvents()
+        assert not window.pan_x_spin.isEnabled()
+        assert not window.tile_h_spin.isEnabled()
+        assert window.cols_spin.isEnabled()
+        assert window.layout_combo.isEnabled()
+
+        idx = window.view_mode_combo.findData("local")
+        window.view_mode_combo.setCurrentIndex(idx)
+        qapp.processEvents()
+        assert window.pan_x_spin.isEnabled()
+        assert window.tile_w_spin.isEnabled()
+    finally:
+        window.close()
+        window.cache.close()

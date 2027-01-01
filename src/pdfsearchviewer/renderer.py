@@ -10,29 +10,55 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 
 from .binder import LogicalPage
 from .models import AlignMode, BBox, CameraSettings, Hit, ViewMode
+from .tile_layout import FALLBACK_MARGIN, camera_for_display, user_zoom
 
 _MIN_ZOOM = 0.01
 
 
-def _user_zoom(camera: CameraSettings) -> float:
-    return camera.zoom if camera.zoom > 0 else 1.0
+def normalize_pixel_ratio(pixel_ratio: float) -> float:
+    """Device pixel ratio used for rasterization. Invalid values fall back to 1."""
+    try:
+        ratio = float(pixel_ratio)
+    except (TypeError, ValueError):
+        return 1.0
+    return ratio if ratio > 0 else 1.0
+
+
+def image_logical_size(image: QImage) -> tuple[int, int]:
+    """Width and height in device-independent pixels."""
+    ratio = image.devicePixelRatio() or 1.0
+    return (
+        max(1, int(round(image.width() / ratio))),
+        max(1, int(round(image.height() / ratio))),
+    )
+
+
+def _physical_px(logical: float, pixel_ratio: float) -> int:
+    return max(1, int(round(logical * pixel_ratio)))
+
+
+def _qimage_from_pixmap(pix: pymupdf.Pixmap, pixel_ratio: float) -> QImage:
+    fmt = QImage.Format.Format_RGB888
+    img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+    img.setDevicePixelRatio(pixel_ratio)
+    return img
 
 
 def _effective_zoom(page_rect: pymupdf.Rect, camera: CameraSettings) -> float:
     """Scale used to paint a hit tile.
 
-    Local keeps the camera zoom (1 = PDF point size). Fit-width and book
-    treat zoom 1 as page width equals tile width. Fit-height treats zoom 1
-    as page height equals tile height. Other zoom values multiply that fit.
+    ``camera`` must already carry the display tile size. Local keeps the
+    camera zoom (1 = PDF point size). Fit-width and book treat the display
+    tile width as the page width. Fit-height treats the display tile height
+    as the page height.
     """
-    user = _user_zoom(camera)
     if camera.view_mode in (ViewMode.BOOK, ViewMode.FIT_WIDTH):
         fit = camera.tile_w / max(page_rect.width, 1.0)
-        return max(fit * user, _MIN_ZOOM)
+        return max(fit, _MIN_ZOOM)
     if camera.view_mode == ViewMode.FIT_HEIGHT:
         fit = camera.tile_h / max(page_rect.height, 1.0)
-        return max(fit * user, _MIN_ZOOM)
-    return max(user, _MIN_ZOOM)
+        return max(fit, _MIN_ZOOM)
+    return max(user_zoom(camera), _MIN_ZOOM)
 
 
 def _view_size_pts(
@@ -54,8 +80,8 @@ def _clip_rect(
     camera: CameraSettings,
 ) -> pymupdf.Rect:
     hx0, hy0, hx1, hy1 = hit_bbox
-    cx = (hx0 + hx1) / 2 + camera.pan_x
-    cy = (hy0 + hy1) / 2 + camera.pan_y
+    hit_cx = (hx0 + hx1) / 2
+    hit_cy = (hy0 + hy1) / 2
     vw, vh = _view_size_pts(page_rect, camera)
     mode = camera.view_mode
     align = camera.align
@@ -63,19 +89,21 @@ def _clip_rect(
     if mode in (ViewMode.BOOK, ViewMode.FIT_WIDTH):
         clip_x0 = page_rect.x0
         if align == AlignMode.TOP:
-            clip_y0 = hy0 + camera.pan_y
+            clip_y0 = hy0
         else:
             # LEFT / CENTER: vertically center on hit
-            clip_y0 = cy - vh / 2
+            clip_y0 = hit_cy - vh / 2
     elif mode == ViewMode.FIT_HEIGHT:
         clip_y0 = page_rect.y0
         if align == AlignMode.LEFT:
-            clip_x0 = hx0 + camera.pan_x
+            clip_x0 = hx0
         else:
             # TOP / CENTER: horizontally center on hit
-            clip_x0 = cx - vw / 2
+            clip_x0 = hit_cx - vw / 2
     else:
         # LOCAL
+        cx = hit_cx + camera.pan_x
+        cy = hit_cy + camera.pan_y
         if align == AlignMode.LEFT:
             clip_x0 = hx0 + camera.pan_x
             clip_y0 = cy - vh / 2
@@ -90,10 +118,10 @@ def _clip_rect(
     clip = clip & page_rect
     if clip.is_empty or clip.width < 1 or clip.height < 1:
         clip = pymupdf.Rect(
-            max(page_rect.x0, hx0 - camera.margin),
-            max(page_rect.y0, hy0 - camera.margin),
-            min(page_rect.x1, hx1 + camera.margin),
-            min(page_rect.y1, hy1 + camera.margin),
+            max(page_rect.x0, hx0 - FALLBACK_MARGIN),
+            max(page_rect.y0, hy0 - FALLBACK_MARGIN),
+            min(page_rect.x1, hx1 + FALLBACK_MARGIN),
+            min(page_rect.y1, hy1 + FALLBACK_MARGIN),
         )
     return clip
 
@@ -125,7 +153,10 @@ def _tile_offsets(
     clip: pymupdf.Rect,
     scale: float,
 ) -> tuple[int, int]:
-    """Place the clip image in the tile. Overflow keeps the hit in view."""
+    """Place the clip image in the tile. Sizes are logical pixels.
+
+    Overflow keeps the hit in view.
+    """
     x, y = _pad_offsets(
         img_w, img_h, camera.tile_w, camera.tile_h, camera.align
     )
@@ -145,15 +176,18 @@ def render_hit_image(
     hit: Hit,
     camera: CameraSettings,
     highlight: bool = True,
+    pixel_ratio: float = 1.0,
+    viewport_width: int | None = None,
 ) -> QImage:
+    camera = camera_for_display(camera, viewport_width)
     page = doc[hit.page]
     page_rect = page.rect
     clip = _clip_rect(hit.bbox, page_rect, camera)
     scale = _effective_zoom(page_rect, camera)
-    mat = pymupdf.Matrix(scale, scale)
+    dpr = normalize_pixel_ratio(pixel_ratio)
+    mat = pymupdf.Matrix(scale * dpr, scale * dpr)
     pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
-    fmt = QImage.Format.Format_RGB888
-    img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+    img = _qimage_from_pixmap(pix, dpr)
 
     if highlight and not clip.is_empty:
         painter = QPainter(img)
@@ -175,12 +209,18 @@ def render_hit_image(
             )
         painter.end()
 
-    if img.width() != camera.tile_w or img.height() != camera.tile_h:
-        out = QImage(camera.tile_w, camera.tile_h, QImage.Format.Format_RGB888)
+    logical_w, logical_h = image_logical_size(img)
+    if logical_w != camera.tile_w or logical_h != camera.tile_h:
+        out = QImage(
+            _physical_px(camera.tile_w, dpr),
+            _physical_px(camera.tile_h, dpr),
+            QImage.Format.Format_RGB888,
+        )
+        out.setDevicePixelRatio(dpr)
         out.fill(QColor(240, 240, 240))
         painter = QPainter(out)
         x, y = _tile_offsets(
-            img.width(), img.height(), camera, hit.bbox, clip, scale
+            logical_w, logical_h, camera, hit.bbox, clip, scale
         )
         painter.drawImage(x, y, img)
         painter.end()
@@ -188,11 +228,15 @@ def render_hit_image(
     return img
 
 
-def render_blank_page(width: float, height: float, zoom: float) -> QImage:
+def render_blank_page(
+    width: float, height: float, zoom: float, pixel_ratio: float = 1.0
+) -> QImage:
     """White placeholder. A light border and label keep it distinct from a missing page."""
+    dpr = normalize_pixel_ratio(pixel_ratio)
     w = max(1, int(round(width * zoom)))
     h = max(1, int(round(height * zoom)))
-    image = QImage(w, h, QImage.Format.Format_RGB888)
+    image = QImage(_physical_px(w, dpr), _physical_px(h, dpr), QImage.Format.Format_RGB888)
+    image.setDevicePixelRatio(dpr)
     image.fill(QColor(255, 255, 255))
     painter = QPainter(image)
     try:
@@ -273,13 +317,27 @@ class PdfRenderSession:
     def _slot(self, page_no: int) -> LogicalPage:
         return self._pages[page_no]
 
-    def render(self, hit: Hit, camera: CameraSettings, highlight: bool = True) -> QImage:
+    def render(
+        self,
+        hit: Hit,
+        camera: CameraSettings,
+        highlight: bool = True,
+        pixel_ratio: float = 1.0,
+        viewport_width: int | None = None,
+    ) -> QImage:
         slot = self._slot(hit.page)
         if slot.path is None:
-            return render_blank_page(slot.width, slot.height, camera.zoom)
+            return render_blank_page(
+                slot.width, slot.height, camera.zoom, pixel_ratio=pixel_ratio
+            )
         local = replace(hit, page=slot.local_page)
         return render_hit_image(
-            self._document(slot.path), local, camera, highlight=highlight
+            self._document(slot.path),
+            local,
+            camera,
+            highlight=highlight,
+            pixel_ratio=pixel_ratio,
+            viewport_width=viewport_width,
         )
 
     def render_page(
@@ -287,7 +345,9 @@ class PdfRenderSession:
         page_no: int,
         zoom: float,
         clip: pymupdf.Rect | None = None,
+        pixel_ratio: float = 1.0,
     ) -> QImage:
+        dpr = normalize_pixel_ratio(pixel_ratio)
         slot = self._slot(page_no)
         if slot.path is None:
             rect = pymupdf.Rect(0, 0, slot.width, slot.height)
@@ -295,12 +355,11 @@ class PdfRenderSession:
                 rect = rect & clip
             if rect.is_empty:
                 rect = pymupdf.Rect(0, 0, slot.width, slot.height)
-            return render_blank_page(rect.width, rect.height, zoom)
+            return render_blank_page(rect.width, rect.height, zoom, pixel_ratio=dpr)
         page = self._document(slot.path)[slot.local_page]
-        mat = pymupdf.Matrix(zoom, zoom)
+        mat = pymupdf.Matrix(zoom * dpr, zoom * dpr)
         pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
-        fmt = QImage.Format.Format_RGB888
-        return QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+        return _qimage_from_pixmap(pix, dpr)
 
     def page_rect(self, page_no: int) -> pymupdf.Rect:
         slot = self._slot(page_no)
