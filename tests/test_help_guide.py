@@ -34,6 +34,8 @@ def test_operation_help_covers_hidden_actions():
     assert "匹配范围" in text
     assert "Ctrl+6" in text
     assert "Ctrl+滚轮" in text or "按住 Ctrl 滚动滚轮" in text
+    assert "Ctrl+Y" in text
+    assert "输入百分比" in text
     # Visible controls stay out of this guide.
     assert "打开 PDF" not in text
     assert "清除筛选" not in text
